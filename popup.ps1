@@ -5,9 +5,12 @@
 # to quote or escape anything:
 #   CARD_TITLE    line 1 (session name, or a fallback)
 #   CARD_BODY     line 2 (what happened)
-#   CARD_DURATION how long the card stays, milliseconds
+#   CARD_DURATION how long the card stays, milliseconds; 0 means stay until closed
 #   CARD_SOUND    '1' to play the system asterisk sound
 #   CARD_INDEX    stack index; 0 sits closest to the corner, 1 above it, ...
+#
+# Keep this script ASCII-only: Windows PowerShell 5.1 reads a BOM-less .ps1
+# under the system ANSI code page, so UTF-8 symbols get garbled.
 #
 # The window is borderless, topmost, and carries WS_EX_NOACTIVATE so it never
 # takes focus away from what the user is typing in.
@@ -170,9 +173,11 @@ if ([string]::IsNullOrWhiteSpace($title)) { $title = 'DeepSeek Harness' }
 $body = [string]$env:CARD_BODY
 
 $duration = 8000
-[void][int]::TryParse([string]$env:CARD_DURATION, [ref]$duration)
-if ($duration -lt 1500) { $duration = 1500 }
-if ($duration -gt 60000) { $duration = 60000 }
+$parsedDuration = 0
+if ([int]::TryParse([string]$env:CARD_DURATION, [ref]$parsedDuration)) { $duration = $parsedDuration }
+if ($duration -le 0) { $duration = 0 }
+elseif ($duration -lt 1500) { $duration = 1500 }
+elseif ($duration -gt 60000) { $duration = 60000 }
 
 $index = 0
 [void][int]::TryParse([string]$env:CARD_INDEX, [ref]$index)
@@ -182,11 +187,11 @@ if ($index -gt 4) { $index = 4 }
 $sound = ([string]$env:CARD_SOUND -eq '1')
 
 $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-$width = 390
-$height = 96
-$gap = 10
-$x = $wa.Right - $width - 18
-$y = $wa.Bottom - $height - 18 - ($index * ($height + $gap))
+$width = 480
+$height = 120
+$gap = 12
+$x = $wa.Right - $width - 20
+$y = $wa.Bottom - $height - 20 - ($index * ($height + $gap))
 
 $form = New-Object CardWindow
 $form.FormBorderStyle = 'None'
@@ -199,27 +204,42 @@ $form.BackColor = [System.Drawing.Color]::FromArgb(30, 33, 41)
 
 $accent = New-Object System.Windows.Forms.Panel
 $accent.Location = New-Object System.Drawing.Point(0, 0)
-$accent.Size = New-Object System.Drawing.Size(4, $height)
+$accent.Size = New-Object System.Drawing.Size(5, $height)
 $accent.BackColor = [System.Drawing.Color]::FromArgb(77, 107, 254)
 $form.Controls.Add($accent)
 
 $titleLabel = New-Object System.Windows.Forms.Label
 $titleLabel.Text = $title
 $titleLabel.ForeColor = [System.Drawing.Color]::FromArgb(235, 238, 245)
-$titleLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$titleLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 12.5, [System.Drawing.FontStyle]::Bold)
 $titleLabel.AutoSize = $false
 $titleLabel.AutoEllipsis = $true
-$titleLabel.Bounds = New-Object System.Drawing.Rectangle(18, 12, ($width - 34), 24)
+$titleLabel.Bounds = New-Object System.Drawing.Rectangle(20, 14, ($width - 70), 28)
 $form.Controls.Add($titleLabel)
 
 $bodyLabel = New-Object System.Windows.Forms.Label
 $bodyLabel.Text = $body
 $bodyLabel.ForeColor = [System.Drawing.Color]::FromArgb(160, 168, 184)
-$bodyLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
+$bodyLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11)
 $bodyLabel.AutoSize = $false
 $bodyLabel.AutoEllipsis = $true
-$bodyLabel.Bounds = New-Object System.Drawing.Rectangle(18, 38, ($width - 34), 42)
+$bodyLabel.Bounds = New-Object System.Drawing.Rectangle(20, 48, ($width - 40), 56)
 $form.Controls.Add($bodyLabel)
+
+$closeLabel = New-Object System.Windows.Forms.Label
+$closeLabel.Text = [string][char]0x00D7
+$closeLabel.TextAlign = 'MiddleCenter'
+$closeLabel.ForeColor = [System.Drawing.Color]::FromArgb(130, 138, 152)
+$closeLabel.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
+$closeLabel.BackColor = [System.Drawing.Color]::Transparent
+$closeLabel.Bounds = New-Object System.Drawing.Rectangle(($width - 40), 8, 30, 30)
+$closeLabel.Cursor = [System.Windows.Forms.Cursors]::Hand
+$form.Controls.Add($closeLabel)
+$closeLabel.BringToFront()
+$closeLabel.Add_Click({
+    param($sender, $e)
+    try { $form.Close() } catch { }
+})
 
 $closeOnClick = {
     param($sender, $e)
@@ -237,18 +257,23 @@ if ($sound) {
     try { [System.Media.SystemSounds]::Asterisk.Play() } catch { }
 }
 
-$timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = $duration
-$timer.Add_Tick({
-    $timer.Stop()
-    try { $form.Close() } catch { }
-})
-$timer.Start()
+$timer = $null
+if ($duration -gt 0) {
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = $duration
+    $timer.Add_Tick({
+        $timer.Stop()
+        try { $form.Close() } catch { }
+    })
+    $timer.Start()
+}
 
 try {
     [System.Windows.Forms.Application]::Run($form)
 } finally {
-    $timer.Stop()
-    $timer.Dispose()
+    if ($null -ne $timer) {
+        $timer.Stop()
+        $timer.Dispose()
+    }
     $form.Dispose()
 }

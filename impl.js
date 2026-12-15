@@ -28,7 +28,9 @@ const DEFAULTS = {
   showOnComplete: true,
   showOnError: true,
   showOnQuestion: true,
+  persistOnQuestion: true,
   showOnApproval: true,
+  persistOnApproval: true,
 }
 
 /** Diagnostics land here; a reminder must never throw because logging failed. */
@@ -85,7 +87,7 @@ function formatDuration(ms) {
  * Draw one card. Returns the spawn decision as a string for logging and tests.
  * Set DSH_CARD_NOTIFY_DRY_RUN=1 to log without drawing (used by the test suite).
  */
-export function drawCard(config, title, body, stackIndex = 0) {
+export function drawCard(config, title, body, stackIndex = 0, options = {}) {
   const resolved = resolveConfig(config)
   if (!resolved.enabled) return 'disabled'
 
@@ -94,8 +96,11 @@ export function drawCard(config, title, body, stackIndex = 0) {
     return 'unsupported-platform'
   }
 
+  const opts = options && typeof options === 'object' ? options : {}
+  const persistent = opts.persistent === true
+
   if (process.env.DSH_CARD_NOTIFY_DRY_RUN === '1') {
-    log(`dry-run :: ${title} :: ${body}`)
+    log(`dry-run :: ${title} :: ${body} :: index=${stackIndex} :: persistent=${persistent}`)
     return 'dry-run'
   }
 
@@ -103,12 +108,23 @@ export function drawCard(config, title, body, stackIndex = 0) {
     ...process.env,
     CARD_TITLE: title,
     CARD_BODY: body,
-    CARD_DURATION: String(resolved.durationMs),
+    CARD_DURATION: persistent ? '0' : String(resolved.durationMs),
     CARD_SOUND: resolved.sound ? '1' : '0',
     CARD_INDEX: String(stackIndex),
   }
 
-  log(`spawn :: ${title} :: ${body} :: index=${stackIndex}`)
+  log(`spawn :: ${title} :: ${body} :: index=${stackIndex} :: persistent=${persistent}`)
+
+  let finished = false
+  const finish = () => {
+    if (finished) return
+    finished = true
+    try {
+      if (typeof opts.onExit === 'function') opts.onExit()
+    } catch {
+      // ignore
+    }
+  }
 
   try {
     const child = spawn(
@@ -116,12 +132,24 @@ export function drawCard(config, title, body, stackIndex = 0) {
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', SCRIPT_PATH],
       { env, stdio: 'ignore', windowsHide: true, detached: false },
     )
-    child.on('error', (error) => log(`spawn error :: ${String(error?.message ?? error)}`))
-    child.on('exit', (code) => log(`spawn exit :: code=${code}`))
+    child.on('error', (error) => {
+      log(`spawn error :: ${String(error?.message ?? error)}`)
+      finish()
+    })
+    child.on('exit', (code) => {
+      log(`spawn exit :: code=${code}`)
+      finish()
+    })
     child.unref()
+    try {
+      if (typeof opts.onSpawn === 'function') opts.onSpawn(child)
+    } catch {
+      // ignore
+    }
     return 'spawned'
   } catch (error) {
     log(`spawn threw :: ${String(error?.message ?? error)}`)
+    finish()
     return 'failed'
   }
 }
@@ -146,17 +174,79 @@ export function apply(ctx, config) {
     const turnStarted = new Map()
     /** sessionId -> pending idle timer. */
     const idleTimers = new Map()
-    /** Cards drawn recently, so a second reminder stacks above the first. */
-    const recentCards = []
+    /** id -> { index, child, exited, killRequested } for live card processes. */
+    const liveCards = new Map()
+    let nextCardId = 1
     /** The session touched most recently, for events that carry no agent. */
     let lastActiveSessionId = ''
 
-    const stackIndexFor = (durationMs) => {
-      const now = Date.now()
-      while (recentCards.length > 0 && now - recentCards[0] > durationMs) recentCards.shift()
-      const index = recentCards.length
-      recentCards.push(now)
-      return Math.min(index, 4)
+    const reserveStackIndex = () => {
+      const used = new Set()
+      for (const card of liveCards.values()) used.add(card.index)
+      for (let i = 0; i <= 4; i += 1) if (!used.has(i)) return i
+      return 4
+    }
+
+    const closeCardRecord = (record, id) => {
+      if (record.exited || record.killRequested) return
+      record.killRequested = true
+      if (record.child === null) return
+      try {
+        log(`close requested :: id=${id} index=${record.index}`)
+        record.child.kill()
+      } catch (error) {
+        log(`close failed :: id=${id} :: ${String(error?.message ?? error)}`)
+      }
+    }
+
+    const closeAllCards = (reason) => {
+      let closed = 0
+      for (const [id, record] of liveCards) {
+        if (record.exited || record.killRequested) continue
+        if (record.child === null) continue
+        closeCardRecord(record, id)
+        closed += 1
+      }
+      liveCards.clear()
+      if (closed > 0) log(`closed cards :: ${reason} :: count=${closed}`)
+    }
+
+    /** Draw one card and keep its process reachable so a resolved request can close it. */
+    const spawnManagedCard = (runtimeConfig, title, body, persistent) => {
+      const id = nextCardId
+      nextCardId += 1
+      const index = reserveStackIndex()
+      const record = { index, child: null, exited: false, killRequested: false }
+      liveCards.set(id, record)
+
+      const finish = () => {
+        if (record.exited) return
+        record.exited = true
+        liveCards.delete(id)
+      }
+
+      const result = drawCard(runtimeConfig, title, body, index, {
+        persistent,
+        onSpawn: (child) => { record.child = child },
+        onExit: finish,
+      })
+
+      if (result === 'spawned') {
+        return { id, close: () => closeCardRecord(record, id) }
+      }
+
+      liveCards.delete(id)
+      if (result === 'dry-run') {
+        return {
+          id,
+          close: () => {
+            if (record.exited) return
+            record.exited = true
+            log(`card close :: dry-run :: ${title}`)
+          },
+        }
+      }
+      return null
     }
 
     const clearIdleTimer = (sessionId) => {
@@ -166,10 +256,16 @@ export function apply(ctx, config) {
       idleTimers.delete(sessionId)
     }
 
-    const fire = async (runtimeConfig, sessionId, message, fallbackTitle) => {
-      if (!runtimeConfig.enabled) return
-      const title = (await sessionTitle(ctx, sessionId)) || fallbackTitle
-      drawCard(runtimeConfig, title, message, stackIndexFor(runtimeConfig.durationMs))
+    const fire = async (runtimeConfig, sessionId, message, fallbackTitle, cardOptions = {}) => {
+      if (!runtimeConfig.enabled) return null
+      try {
+        const title = (await sessionTitle(ctx, sessionId)) || fallbackTitle
+        if (typeof cardOptions.shouldSkip === 'function' && cardOptions.shouldSkip()) return null
+        return spawnManagedCard(runtimeConfig, title, message, cardOptions.persistent === true)
+      } catch (error) {
+        log(`card error :: ${String(error?.message ?? error)}`)
+        return null
+      }
     }
 
     ctx.on('api-session/activity', (sessionId) => {
@@ -222,24 +318,60 @@ export function apply(ctx, config) {
     })
     log('registered :: agent/error')
 
-    const onWaiting = (event, enabled, heading, describe) => {
+    const onWaiting = (event, enabled, heading, describe, persistKey) => {
       const listener = (request, next) => {
+        let onResolved = null
+        let resolvedState = null
         try {
           if (enabled(baseConfig)) {
             const sessionId = request?.agent?.id
             const text = describe(request)
+            const persistent = baseConfig[persistKey] === true
             log(`event :: ${event}`)
-            void fire(
+
+            resolvedState = { resolved: false, handle: null }
+            onResolved = () => {
+              if (resolvedState.resolved) return
+              resolvedState.resolved = true
+              log(`resolved :: ${event}`)
+              if (resolvedState.handle !== null) resolvedState.handle.close()
+            }
+
+            const signal = request?.signal
+            if (signal && typeof signal.addEventListener === 'function') {
+              signal.addEventListener('abort', onResolved, { once: true })
+            }
+
+            const cardPromise = fire(
               baseConfig,
               typeof sessionId === 'string' ? sessionId : lastActiveSessionId,
               `${heading} · ${text}`,
               'DeepSeek Harness',
+              { persistent, shouldSkip: () => resolvedState.resolved },
             )
+            Promise.resolve(cardPromise)
+              .then((handle) => {
+                resolvedState.handle = handle
+                if (resolvedState.resolved && handle !== null) handle.close()
+              })
+              .catch((error) => log(`card error :: ${event} :: ${String(error?.message ?? error)}`))
           }
         } catch (error) {
           log(`listener error :: ${event} :: ${String(error?.message ?? error)}`)
         }
-        return typeof next === 'function' ? next() : undefined
+
+        let outcome
+        try {
+          outcome = typeof next === 'function' ? next() : undefined
+        } catch (error) {
+          if (onResolved !== null) onResolved()
+          throw error
+        }
+
+        if (onResolved !== null && outcome && typeof outcome.then === 'function') {
+          outcome.then(onResolved, onResolved)
+        }
+        return outcome
       }
 
       try {
@@ -264,6 +396,7 @@ export function apply(ctx, config) {
       (cfg) => cfg.showOnApproval,
       '需要你确认权限',
       (request) => (typeof request?.toolName === 'string' && request.toolName !== '' ? request.toolName : '未知工具'),
+      'persistOnApproval',
     )
 
     onWaiting(
@@ -279,13 +412,19 @@ export function apply(ctx, config) {
         const more = questions.length > 1 ? `（共 ${questions.length} 项）` : ''
         return `${head}${text}${more}`.slice(0, 120)
       },
+      'persistOnQuestion',
     )
+
+    const onProcessExit = () => closeAllCards('process-exit')
+    process.once('exit', onProcessExit)
 
     log('apply done')
 
     return () => {
+      process.off('exit', onProcessExit)
       for (const timer of idleTimers.values()) clearTimeout(timer)
       idleTimers.clear()
+      closeAllCards('plugin-dispose')
       log('disposed')
     }
   } catch (error) {
@@ -305,13 +444,15 @@ try {
   const schemastery = (await import('@deepseek-ai/schemastery')).default
   Config = schemastery.object({
     enabled: schemastery.boolean().default(true).description('总开关'),
-    durationMs: schemastery.number().default(8000).min(1200).max(60000).description('卡片停留时长（毫秒）'),
+    durationMs: schemastery.number().default(8000).min(1200).max(60000).description('完成/错误卡片停留时长（毫秒）'),
     idleGraceMs: schemastery.number().default(3000).min(0).max(60000).description('空闲多久才算“完成”（毫秒）'),
     sound: schemastery.boolean().default(true).description('播放提示音'),
     showOnComplete: schemastery.boolean().default(true).description('任务完成时提醒'),
     showOnError: schemastery.boolean().default(true).description('执行出错时提醒'),
     showOnQuestion: schemastery.boolean().default(true).description('等待你作答时提醒'),
+    persistOnQuestion: schemastery.boolean().default(true).description('提问卡片常驻到回答完成或手动关闭'),
     showOnApproval: schemastery.boolean().default(true).description('等待你批准时提醒'),
+    persistOnApproval: schemastery.boolean().default(true).description('审批卡片常驻到处理完成或手动关闭'),
   })
 } catch {
   Config = undefined

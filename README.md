@@ -12,6 +12,7 @@ DSH 需要你操作（等待回答、等待批准工具）或干完活（一轮�
 - 不受“专注助手 / 勿扰模式”影响（Toast 会被静默吞掉，卡片不会）
 - 不受企业策略锁掉的通知设置影响
 - 点击卡片会把 DSH 窗口带到最前，然后关掉卡片
+- 卡片右上角的 `×` 只关闭卡片，不激活 DSH
 
 ## English
 
@@ -39,6 +40,10 @@ below (in Chinese).
 | 等你作答（`user-questions/request`） | 会话名 | `正在等待你的选择 · <问题>` | `showOnQuestion` |
 | 等你批准工具（`approval/request`） | 会话名 | `需要你确认权限 · <工具>` | `showOnApproval` |
 
+**等待审批和等待回答的卡片默认常驻**：不会按 `durationMs` 自动消失；请求在 DSH 里
+处理完或被取消后，插件会自动关掉对应卡片。想恢复定时消失，把
+`persistOnApproval` / `persistOnQuestion` 设为 `false`。
+
 会话名来自 `sessionQuery` 服务；刚创建还没标题的会话会退到 `DeepSeek Harness`。
 
 ## 安装
@@ -60,16 +65,18 @@ bundle 的注册信息只在宿主启动时读取；装完后如果插件日志�
 - id: card-notify
   name: dsh-card-notify
   config:
-    durationMs: 15000    # 卡片停留时长（毫秒），默认 8000，范围 1200–60000
+    durationMs: 15000    # 完成/错误卡片停留时长（毫秒），默认 8000，范围 1200–60000
     sound: true          # 是否播放提示音
     idleGraceMs: 3000    # 空闲多久才算“完成”（毫秒）
     showOnComplete: true
     showOnError: true
     showOnQuestion: true
+    persistOnQuestion: true   # 提问卡片常驻到回答完成或手动关闭
     showOnApproval: true
+    persistOnApproval: true   # 审批卡片常驻到处理完成或手动关闭
 ```
 
-改完保存即时生效（配置对象是就地解析的，不用重启）。
+配置由插件在加载时读取；修改后若未生效，请重新加载插件或重启 DSH。
 
 如果 DSH 能解析到可选的 `@deepseek-ai/schemastery` 包，插件会额外导出 `Config` schema，
 在 **设置 → 插件 → dsh-card-notify** 里以表单形式呈现；解析不到就只走上面的 YAML，功能不受影响。
@@ -96,6 +103,8 @@ bundle 的注册信息只在宿主启动时读取；装完后如果插件日志�
 - **仅 Windows**：其它平台加载后什么都不做（只写一行日志）。
 - **宿主必须在运行**：卡片由宿主的子进程画出；DSH 完全退出后不会提醒。
 - **卡片不在通知中心里**：自绘窗口不进 Windows 通知历史，关掉就没了，所以停留时间别设太短。
+- **审批/提问卡片会常驻**：直到请求处理完、取消，或点右上角 `×` / 点击卡片关闭；
+  完成与错误卡片仍按 `durationMs` 自动消失。
 - **点击只置顶窗口，不切换会话**：卡片进程和页面是两个世界，切会话需要额外的客户端半，
   目前没做；点击会先激活 DSH 窗口，再关闭卡片。
 - **杀软 / 组策略** 可能拦截 `powershell.exe -ExecutionPolicy Bypass`，此时卡片不显示，日志里有 spawn 记录。
@@ -112,7 +121,8 @@ bundle 的注册信息只在宿主启动时读取；装完后如果插件日志�
 node --test test/module.test.mjs
 ```
 
-测试用 `DSH_CARD_NOTIFY_DRY_RUN=1` 关闭真实弹窗，只验证模块契约、事件注册、瀑布流委托与开关行为。
+测试用 `DSH_CARD_NOTIFY_DRY_RUN=1` 关闭真实弹窗，只验证模块契约、事件注册、瀑布流委托、
+开关行为、卡片常驻以及请求解决后的自动关闭。
 
 插件入口 `index.js` 带缓存破坏参数动态 import `impl.js`，所以改了实现后只要重新安装或切换该行就会生效，
 不必重启宿主。
