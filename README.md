@@ -38,7 +38,7 @@ below (in Chinese).
 | 一轮任务结束（空闲满 `idleGraceMs`，默认仅 DSH 不在前台时） | 会话名 | `任务完成 · 用时 …` | `showOnComplete` / `completeOnlyWhenBackground` |
 | 执行出错（`agent/error`） | 会话名 | `执行出错 · <错误摘要>` | `showOnError` |
 | 等你作答（`user-questions/request`） | 会话名 | `正在等待你的选择 · <问题>` | `showOnQuestion` |
-| 等你批准工具（`approval/request`） | 会话名 | `需要你确认权限 · <工具>`，有原因时下一行附 `原因：…` | `showOnApproval` |
+| 等你批准工具（`approval/request`） | 会话名 | `需要你确认权限 · <工具中文名>`，有原因时下一行附 `原因：…` | `showOnApproval` |
 
 **等待审批和等待回答的卡片默认常驻**：不会按 `durationMs` 自动消失；请求在 DSH 里
 处理完或被取消后，插件会自动关掉对应卡片。想恢复定时消失，把
@@ -50,6 +50,9 @@ below (in Chinese).
 
 审批卡片会带上 DSH 提供的申请原因：优先取中文 `displayReason`，没有中文时回退到
 `reason`，再回退到英文 `displayReason`；原因过长会截断到约 50 字。
+
+常见工具名会转成中文显示：`pwsh` → `PowerShell 命令`，`apply_patch` → `修改文件`；
+未收录的工具保留原名。
 
 会话名来自 `sessionQuery` 服务；刚创建还没标题的会话会退到 `DeepSeek Harness`。
 

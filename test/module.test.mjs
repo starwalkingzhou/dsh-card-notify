@@ -208,7 +208,7 @@ test('approval cards prefer the localized displayReason', async () => {
   )
 
   await new Promise((resolve) => setTimeout(resolve, 25))
-  assert.match(readLog(), /需要你确认权限 · pwsh \| 原因：需要访问网络/)
+  assert.match(readLog(), /需要你确认权限 · PowerShell 命令 \| 原因：需要访问网络/)
   resolveRequest('allowed-once')
   await new Promise((resolve) => setTimeout(resolve, 10))
   dispose()
@@ -233,7 +233,7 @@ test('approval cards fall back to the raw reason', async () => {
   )
 
   await new Promise((resolve) => setTimeout(resolve, 25))
-  assert.match(readLog(), /需要你确认权限 · apply_patch \| 原因：需要写入工作区外的文件/)
+  assert.match(readLog(), /需要你确认权限 · 修改文件 \| 原因：需要写入工作区外的文件/)
   resolveRequest('rejected')
   await new Promise((resolve) => setTimeout(resolve, 10))
   dispose()
@@ -257,7 +257,31 @@ test('approval cards fall back to English displayReason when reason is missing',
   )
 
   await new Promise((resolve) => setTimeout(resolve, 25))
-  assert.match(readLog(), /需要你确认权限 · pwsh \| 原因：Run a command outside the sandbox/)
+  assert.match(readLog(), /需要你确认权限 · PowerShell 命令 \| 原因：Run a command outside the sandbox/)
+  resolveRequest('allowed-once')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  dispose()
+})
+
+test('unknown approval tool names are shown unchanged', async () => {
+  clearLog()
+  const ctx = fakeCtx()
+  const dispose = mod.apply(ctx, { sound: false })
+  const [listener] = ctx.listeners.get('approval/request')
+  let resolveRequest
+  const pending = new Promise((resolve) => { resolveRequest = resolve })
+
+  listener(
+    {
+      toolName: 'custom_tool',
+      displayReason: { en: 'Custom approval' },
+      agent: { id: 'session-unknown-tool' },
+    },
+    () => pending,
+  )
+
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.match(readLog(), /需要你确认权限 · custom_tool \| 原因：Custom approval/)
   resolveRequest('allowed-once')
   await new Promise((resolve) => setTimeout(resolve, 10))
   dispose()

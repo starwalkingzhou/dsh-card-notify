@@ -120,6 +120,36 @@ function summarizeReason(text) {
   return chars.length > limit ? `${chars.slice(0, limit - 1).join('')}…` : collapsed
 }
 
+const TOOL_LABELS = {
+  pwsh: 'PowerShell 命令',
+  powershell: 'PowerShell 命令',
+  bash: '终端命令',
+  shell: '终端命令',
+  apply_patch: '修改文件',
+  write: '写入文件',
+  edit: '编辑文件',
+  read: '读取文件',
+  glob: '查找文件',
+  grep: '搜索文件内容',
+  web_search: '搜索网页',
+  web_fetch: '获取网页',
+  read_image: '读取图片',
+  todo_write: '更新任务清单',
+  plugin_manager: '管理插件',
+  subagent: '子代理任务',
+  subagent_fork: '子代理任务',
+  workflow: '工作流',
+  skill: '加载技能',
+  present: '展示文件',
+}
+
+function toolLabel(toolName) {
+  if (typeof toolName !== 'string') return '未知工具'
+  const name = toolName.trim()
+  if (name === '') return '未知工具'
+  return TOOL_LABELS[name] ?? TOOL_LABELS[name.toLowerCase()] ?? name
+}
+
 /**
  * Draw one card. Returns the spawn decision as a string for logging and tests.
  * Set DSH_CARD_NOTIFY_DRY_RUN=1 to log without drawing (used by the test suite).
@@ -446,7 +476,7 @@ export function apply(ctx, config) {
       (cfg) => cfg.showOnApproval,
       '需要你确认权限',
       (request) => {
-        const tool = typeof request?.toolName === 'string' && request.toolName !== '' ? request.toolName : '未知工具'
+        const tool = toolLabel(request?.toolName)
         const reason = summarizeReason(approvalReason(request))
         return reason === '' ? tool : `${tool}\n原因：${reason}`
       },
