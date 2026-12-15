@@ -1,5 +1,7 @@
 # dsh-card-notify
 
+![dsh-card-notify 提醒卡片](assets/demo.png)
+
 **给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）用的提醒卡片插件（Windows）。**
 
 DSH 需要你操作（等待回答、等待批准工具）或干完活（一轮完成、执行出错）时，
@@ -11,10 +13,22 @@ DSH 需要你操作（等待回答、等待批准工具）或干完活（一轮�
 - 不受企业策略锁掉的通知设置影响
 - 点击卡片会把 DSH 窗口带到最前，然后关掉卡片
 
+## English
+
+A Windows-only reminder-card plugin for DeepSeek Harness (DSH). When DSH needs you
+(a question or an approval is waiting) or finishes work (a turn completed, a run
+failed) it draws an always-on-top card in the bottom-right corner of the screen.
+
+It is a self-drawn window, not a Windows Toast, so focus assist / Do Not Disturb
+cannot silently swallow it — the case this plugin was written for. Clicking the card
+brings the DSH window forward and closes the card.
+
+```powershell
+dsh plugin --profile desktop add dsh-card-notify
 ```
-推荐方案与其他选择
-任务完成 · 用时 49 秒，可以回来查看结果了。
-```
+
+Then fully quit and reopen DSH. Configuration and known limits are in the sections
+below (in Chinese).
 
 ## 触发时机
 
