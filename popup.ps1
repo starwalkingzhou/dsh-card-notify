@@ -1,0 +1,254 @@
+# dsh-card-notify - draw one always-on-top reminder card in the bottom-right
+# corner of the primary screen.
+#
+# All text arrives through environment variables so the Node caller never has
+# to quote or escape anything:
+#   CARD_TITLE    line 1 (session name, or a fallback)
+#   CARD_BODY     line 2 (what happened)
+#   CARD_DURATION how long the card stays, milliseconds
+#   CARD_SOUND    '1' to play the system asterisk sound
+#   CARD_INDEX    stack index; 0 sits closest to the corner, 1 above it, ...
+#
+# The window is borderless, topmost, and carries WS_EX_NOACTIVATE so it never
+# takes focus away from what the user is typing in.
+
+$ErrorActionPreference = 'Stop'
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+# Locate the DSH desktop window so a click on the card can bring it forward.
+# Matched on the window title ENDING with the app name plus the Electron window
+# class: a browser tab titled "DeepSeek Harness..." must never match.
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+
+public class DshWindowFinder
+{
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr p);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint flags, UIntPtr extra);
+
+    public static IntPtr Found = IntPtr.Zero;
+    public static uint FoundPid = 0;
+
+    public static IntPtr Find(string suffix)
+    {
+        Found = IntPtr.Zero;
+        FoundPid = 0;
+        EnumWindows(delegate(IntPtr h, IntPtr l)
+        {
+            if (!IsWindowVisible(h)) return true;
+            StringBuilder t = new StringBuilder(512);
+            GetWindowText(h, t, 512);
+            string title = t.ToString();
+            if (title.Length == 0) return true;
+            if (!title.EndsWith(suffix, StringComparison.Ordinal)) return true;
+            StringBuilder c = new StringBuilder(256);
+            GetClassName(h, c, 256);
+            if (c.ToString() != "Chrome_WidgetWin_1") return true;
+            Found = h;
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            FoundPid = pid;
+            return false;
+        }, IntPtr.Zero);
+        return Found;
+    }
+
+    public static bool Focus(IntPtr h)
+    {
+        if (h == IntPtr.Zero) return false;
+        if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE
+
+        uint pid;
+        uint foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+        uint ourThread = GetCurrentThreadId();
+        bool attached = false;
+        try
+        {
+            if (foregroundThread != 0 && foregroundThread != ourThread)
+                attached = AttachThreadInput(ourThread, foregroundThread, true);
+            BringWindowToTop(h);
+            bool ok = SetForegroundWindow(h);
+            if (!ok)
+            {
+                // A bare ALT tap marks this process as input-receiving, which is
+                // what the foreground lock actually checks.
+                keybd_event(0x12, 0, 0, UIntPtr.Zero);
+                keybd_event(0x12, 0, 2, UIntPtr.Zero);
+                ok = SetForegroundWindow(h);
+            }
+            return ok;
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(ourThread, foregroundThread, false);
+        }
+    }
+}
+"@ -ErrorAction SilentlyContinue
+
+$windowSuffix = [string]$env:CARD_WINDOW_SUFFIX
+if ([string]::IsNullOrWhiteSpace($windowSuffix)) { $windowSuffix = 'DeepSeek Harness' }
+
+function Focus-Dsh {
+    try {
+        $handle = [DshWindowFinder]::Find($windowSuffix)
+        if ($handle -eq [IntPtr]::Zero) { return $false }
+        return [DshWindowFinder]::Focus($handle)
+    } catch {
+        return $false
+    }
+}
+
+# Last resort: relaunching the app hits its single-instance lock, which restores
+# the existing window instead of starting a second one.
+function Start-DshApp {
+    try {
+        $appPid = [DshWindowFinder]::FoundPid
+        if ($appPid -ne 0) {
+            $process = Get-Process -Id $appPid -ErrorAction Stop
+            if ($process.Path -and (Test-Path $process.Path)) {
+                Start-Process -FilePath $process.Path
+                return
+            }
+        }
+    } catch {
+        # Fall through to the configured path.
+    }
+    try {
+        $fallback = [string]$env:CARD_APP_PATH
+        if (-not [string]::IsNullOrWhiteSpace($fallback) -and (Test-Path $fallback)) {
+            Start-Process -FilePath $fallback
+        }
+    } catch {
+        # Nothing else to try.
+    }
+}
+
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+using System;
+using System.Windows.Forms;
+
+public class CardWindow : Form
+{
+    protected override bool ShowWithoutActivation
+    {
+        get { return true; }
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+            return cp;
+        }
+    }
+}
+"@ -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
+
+$title = [string]$env:CARD_TITLE
+if ([string]::IsNullOrWhiteSpace($title)) { $title = 'DeepSeek Harness' }
+
+$body = [string]$env:CARD_BODY
+
+$duration = 8000
+[void][int]::TryParse([string]$env:CARD_DURATION, [ref]$duration)
+if ($duration -lt 1500) { $duration = 1500 }
+if ($duration -gt 60000) { $duration = 60000 }
+
+$index = 0
+[void][int]::TryParse([string]$env:CARD_INDEX, [ref]$index)
+if ($index -lt 0) { $index = 0 }
+if ($index -gt 4) { $index = 4 }
+
+$sound = ([string]$env:CARD_SOUND -eq '1')
+
+$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$width = 390
+$height = 96
+$gap = 10
+$x = $wa.Right - $width - 18
+$y = $wa.Bottom - $height - 18 - ($index * ($height + $gap))
+
+$form = New-Object CardWindow
+$form.FormBorderStyle = 'None'
+$form.StartPosition = 'Manual'
+$form.Location = New-Object System.Drawing.Point($x, $y)
+$form.Size = New-Object System.Drawing.Size($width, $height)
+$form.TopMost = $true
+$form.ShowInTaskbar = $false
+$form.BackColor = [System.Drawing.Color]::FromArgb(30, 33, 41)
+
+$accent = New-Object System.Windows.Forms.Panel
+$accent.Location = New-Object System.Drawing.Point(0, 0)
+$accent.Size = New-Object System.Drawing.Size(4, $height)
+$accent.BackColor = [System.Drawing.Color]::FromArgb(77, 107, 254)
+$form.Controls.Add($accent)
+
+$titleLabel = New-Object System.Windows.Forms.Label
+$titleLabel.Text = $title
+$titleLabel.ForeColor = [System.Drawing.Color]::FromArgb(235, 238, 245)
+$titleLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$titleLabel.AutoSize = $false
+$titleLabel.AutoEllipsis = $true
+$titleLabel.Bounds = New-Object System.Drawing.Rectangle(18, 12, ($width - 34), 24)
+$form.Controls.Add($titleLabel)
+
+$bodyLabel = New-Object System.Windows.Forms.Label
+$bodyLabel.Text = $body
+$bodyLabel.ForeColor = [System.Drawing.Color]::FromArgb(160, 168, 184)
+$bodyLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
+$bodyLabel.AutoSize = $false
+$bodyLabel.AutoEllipsis = $true
+$bodyLabel.Bounds = New-Object System.Drawing.Rectangle(18, 38, ($width - 34), 42)
+$form.Controls.Add($bodyLabel)
+
+$closeOnClick = {
+    param($sender, $e)
+    # Bring DSH forward first: once this window closes the process loses the
+    # input that allows SetForegroundWindow to succeed.
+    if (-not (Focus-Dsh)) { Start-DshApp }
+    try { $form.Close() } catch { }
+}
+$form.Add_Click($closeOnClick)
+$titleLabel.Add_Click($closeOnClick)
+$bodyLabel.Add_Click($closeOnClick)
+$accent.Add_Click($closeOnClick)
+
+if ($sound) {
+    try { [System.Media.SystemSounds]::Asterisk.Play() } catch { }
+}
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = $duration
+$timer.Add_Tick({
+    $timer.Stop()
+    try { $form.Close() } catch { }
+})
+$timer.Start()
+
+try {
+    [System.Windows.Forms.Application]::Run($form)
+} finally {
+    $timer.Stop()
+    $timer.Dispose()
+    $form.Dispose()
+}

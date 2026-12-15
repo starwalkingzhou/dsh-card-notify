@@ -1,0 +1,64 @@
+{
+  "name": "dsh-card-notify",
+  "version": "0.1.0",
+  "description": "Self-drawn reminder cards for DeepSeek Harness (Windows): turn finished, run failed, a question waiting or an approval waiting — an always-on-top corner card instead of a Windows toast that focus assist can silently swallow",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "impl.js",
+    "popup.ps1",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "test"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "deepseek",
+    "cordis",
+    "notification",
+    "notifications",
+    "reminder",
+    "windows",
+    "card"
+  ],
+  "author": "starwalkingzhou (https://github.com/starwalkingzhou)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/starwalkingzhou/dsh-card-notify.git"
+  },
+  "homepage": "https://github.com/starwalkingzhou/dsh-card-notify#readme",
+  "bugs": {
+    "url": "https://github.com/starwalkingzhou/dsh-card-notify/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node --test test/module.test.mjs"
+  },
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.3.0-rc.1"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
