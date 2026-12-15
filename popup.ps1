@@ -8,6 +8,7 @@
 #   CARD_DURATION how long the card stays, milliseconds; 0 means stay until closed
 #   CARD_SOUND    '1' to play the system asterisk sound
 #   CARD_INDEX    stack index; 0 sits closest to the corner, 1 above it, ...
+#   CARD_ONLY_WHEN_BACKGROUND '1' to skip the card while the DSH window is in front
 #
 # Keep this script ASCII-only: Windows PowerShell 5.1 reads a BOM-less .ps1
 # under the system ANSI code page, so UTF-8 symbols get garbled.
@@ -73,6 +74,16 @@ public class DshWindowFinder
         return Found;
     }
 
+    public static bool FoundIsForeground()
+    {
+        if (Found == IntPtr.Zero) return false;
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        uint pid;
+        GetWindowThreadProcessId(fg, out pid);
+        return pid != 0 && pid == FoundPid;
+    }
+
     public static bool Focus(IntPtr h)
     {
         if (h == IntPtr.Zero) return false;
@@ -108,6 +119,19 @@ public class DshWindowFinder
 
 $windowSuffix = [string]$env:CARD_WINDOW_SUFFIX
 if ([string]::IsNullOrWhiteSpace($windowSuffix)) { $windowSuffix = 'DeepSeek Harness' }
+
+$onlyWhenBackground = ([string]$env:CARD_ONLY_WHEN_BACKGROUND -eq '1')
+if ($onlyWhenBackground) {
+    try {
+        $dshHandle = [DshWindowFinder]::Find($windowSuffix)
+        if ($dshHandle -ne [IntPtr]::Zero -and [DshWindowFinder]::FoundIsForeground()) {
+            # Exit code 3 tells the caller the card was suppressed.
+            exit 3
+        }
+    } catch {
+        # If the window lookup fails, fall back to showing the card.
+    }
+}
 
 function Focus-Dsh {
     try {
@@ -171,6 +195,7 @@ $title = [string]$env:CARD_TITLE
 if ([string]::IsNullOrWhiteSpace($title)) { $title = 'DeepSeek Harness' }
 
 $body = [string]$env:CARD_BODY
+$multilineBody = $body.Contains("`n")
 
 $duration = 8000
 $parsedDuration = 0
@@ -188,7 +213,8 @@ $sound = ([string]$env:CARD_SOUND -eq '1')
 
 $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $width = 480
-$height = 120
+$height = if ($multilineBody) { 132 } else { 120 }
+$bodyHeight = if ($multilineBody) { 68 } else { 56 }
 $gap = 12
 $x = $wa.Right - $width - 20
 $y = $wa.Bottom - $height - 20 - ($index * ($height + $gap))
@@ -223,7 +249,7 @@ $bodyLabel.ForeColor = [System.Drawing.Color]::FromArgb(160, 168, 184)
 $bodyLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11)
 $bodyLabel.AutoSize = $false
 $bodyLabel.AutoEllipsis = $true
-$bodyLabel.Bounds = New-Object System.Drawing.Rectangle(20, 48, ($width - 40), 56)
+$bodyLabel.Bounds = New-Object System.Drawing.Rectangle(20, 48, ($width - 40), $bodyHeight)
 $form.Controls.Add($bodyLabel)
 
 $closeLabel = New-Object System.Windows.Forms.Label

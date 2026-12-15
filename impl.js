@@ -26,6 +26,7 @@ const DEFAULTS = {
   idleGraceMs: 3000,
   sound: true,
   showOnComplete: true,
+  completeOnlyWhenBackground: true,
   showOnError: true,
   showOnQuestion: true,
   persistOnQuestion: true,
@@ -83,6 +84,42 @@ function formatDuration(ms) {
   return `${hours} 小时 ${minutes % 60} 分`
 }
 
+function nonEmptyText(value) {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+/**
+ * Localized approval reason from displayReason, falling back to reason and
+ * then English displayReason. Prefer Chinese locales, then any zh-* key.
+ */
+function approvalReason(request) {
+  const display = request?.displayReason
+  if (display && typeof display === 'object') {
+    const preferred = ['zh-CN', 'zh-Hans', 'zh', 'zh_CN', 'zh-Hans-CN', 'zh-TW', 'zh-Hant', 'zh_Hans']
+    for (const key of preferred) {
+      if (nonEmptyText(display[key])) return display[key].trim()
+    }
+    for (const [key, value] of Object.entries(display)) {
+      if (key.toLowerCase().startsWith('zh') && nonEmptyText(value)) return value.trim()
+    }
+  }
+  if (nonEmptyText(request?.reason)) return request.reason.trim()
+  if (display && typeof display === 'object' && nonEmptyText(display.en)) return display.en.trim()
+  if (display && typeof display === 'object') {
+    for (const value of Object.values(display)) {
+      if (nonEmptyText(value)) return value.trim()
+    }
+  }
+  return ''
+}
+
+function summarizeReason(text) {
+  const collapsed = text.replace(/\s+/g, ' ').trim()
+  const chars = Array.from(collapsed)
+  const limit = 50
+  return chars.length > limit ? `${chars.slice(0, limit - 1).join('')}…` : collapsed
+}
+
 /**
  * Draw one card. Returns the spawn decision as a string for logging and tests.
  * Set DSH_CARD_NOTIFY_DRY_RUN=1 to log without drawing (used by the test suite).
@@ -98,9 +135,11 @@ export function drawCard(config, title, body, stackIndex = 0, options = {}) {
 
   const opts = options && typeof options === 'object' ? options : {}
   const persistent = opts.persistent === true
+  const onlyWhenBackground = opts.onlyWhenBackground === true
+  const logBody = String(body).replace(/\r?\n/g, ' | ')
 
   if (process.env.DSH_CARD_NOTIFY_DRY_RUN === '1') {
-    log(`dry-run :: ${title} :: ${body} :: index=${stackIndex} :: persistent=${persistent}`)
+    log(`dry-run :: ${title} :: ${logBody} :: index=${stackIndex} :: persistent=${persistent} :: onlyWhenBackground=${onlyWhenBackground}`)
     return 'dry-run'
   }
 
@@ -111,9 +150,10 @@ export function drawCard(config, title, body, stackIndex = 0, options = {}) {
     CARD_DURATION: persistent ? '0' : String(resolved.durationMs),
     CARD_SOUND: resolved.sound ? '1' : '0',
     CARD_INDEX: String(stackIndex),
+    CARD_ONLY_WHEN_BACKGROUND: onlyWhenBackground ? '1' : '0',
   }
 
-  log(`spawn :: ${title} :: ${body} :: index=${stackIndex} :: persistent=${persistent}`)
+  log(`spawn :: ${title} :: ${logBody} :: index=${stackIndex} :: persistent=${persistent} :: onlyWhenBackground=${onlyWhenBackground}`)
 
   let finished = false
   const finish = () => {
@@ -137,7 +177,8 @@ export function drawCard(config, title, body, stackIndex = 0, options = {}) {
       finish()
     })
     child.on('exit', (code) => {
-      log(`spawn exit :: code=${code}`)
+      if (code === 3) log('spawn skipped :: DSH in foreground')
+      else log(`spawn exit :: code=${code}`)
       finish()
     })
     child.unref()
@@ -212,7 +253,7 @@ export function apply(ctx, config) {
     }
 
     /** Draw one card and keep its process reachable so a resolved request can close it. */
-    const spawnManagedCard = (runtimeConfig, title, body, persistent) => {
+    const spawnManagedCard = (runtimeConfig, title, body, persistent, onlyWhenBackground) => {
       const id = nextCardId
       nextCardId += 1
       const index = reserveStackIndex()
@@ -227,6 +268,7 @@ export function apply(ctx, config) {
 
       const result = drawCard(runtimeConfig, title, body, index, {
         persistent,
+        onlyWhenBackground,
         onSpawn: (child) => { record.child = child },
         onExit: finish,
       })
@@ -261,7 +303,13 @@ export function apply(ctx, config) {
       try {
         const title = (await sessionTitle(ctx, sessionId)) || fallbackTitle
         if (typeof cardOptions.shouldSkip === 'function' && cardOptions.shouldSkip()) return null
-        return spawnManagedCard(runtimeConfig, title, message, cardOptions.persistent === true)
+        return spawnManagedCard(
+          runtimeConfig,
+          title,
+          message,
+          cardOptions.persistent === true,
+          cardOptions.onlyWhenBackground === true,
+        )
       } catch (error) {
         log(`card error :: ${String(error?.message ?? error)}`)
         return null
@@ -295,7 +343,9 @@ export function apply(ctx, config) {
         turnStarted.delete(sessionId)
         if (!baseConfig.showOnComplete) return
         const elapsed = typeof started === 'number' ? ` · 用时 ${formatDuration(Date.now() - started)}` : ''
-        void fire(baseConfig, sessionId, `任务完成${elapsed}，可以回来查看结果了。`, 'DeepSeek Harness')
+        void fire(baseConfig, sessionId, `任务完成${elapsed}，可以回来查看结果了。`, 'DeepSeek Harness', {
+          onlyWhenBackground: baseConfig.completeOnlyWhenBackground,
+        })
       }, baseConfig.idleGraceMs)
       if (typeof timer.unref === 'function') timer.unref()
       idleTimers.set(sessionId, timer)
@@ -395,7 +445,11 @@ export function apply(ctx, config) {
       'approval/request',
       (cfg) => cfg.showOnApproval,
       '需要你确认权限',
-      (request) => (typeof request?.toolName === 'string' && request.toolName !== '' ? request.toolName : '未知工具'),
+      (request) => {
+        const tool = typeof request?.toolName === 'string' && request.toolName !== '' ? request.toolName : '未知工具'
+        const reason = summarizeReason(approvalReason(request))
+        return reason === '' ? tool : `${tool}\n原因：${reason}`
+      },
       'persistOnApproval',
     )
 
@@ -448,6 +502,7 @@ try {
     idleGraceMs: schemastery.number().default(3000).min(0).max(60000).description('空闲多久才算“完成”（毫秒）'),
     sound: schemastery.boolean().default(true).description('播放提示音'),
     showOnComplete: schemastery.boolean().default(true).description('任务完成时提醒'),
+    completeOnlyWhenBackground: schemastery.boolean().default(true).description('仅在 DSH 不在前台时弹完成提醒'),
     showOnError: schemastery.boolean().default(true).description('执行出错时提醒'),
     showOnQuestion: schemastery.boolean().default(true).description('等待你作答时提醒'),
     persistOnQuestion: schemastery.boolean().default(true).description('提问卡片常驻到回答完成或手动关闭'),

@@ -35,14 +35,21 @@ below (in Chinese).
 
 | 时机 | 第一行 | 第二行 | 配置键 |
 | --- | --- | --- | --- |
-| 一轮任务结束（空闲满 `idleGraceMs`） | 会话名 | `任务完成 · 用时 …` | `showOnComplete` |
+| 一轮任务结束（空闲满 `idleGraceMs`，默认仅 DSH 不在前台时） | 会话名 | `任务完成 · 用时 …` | `showOnComplete` / `completeOnlyWhenBackground` |
 | 执行出错（`agent/error`） | 会话名 | `执行出错 · <错误摘要>` | `showOnError` |
 | 等你作答（`user-questions/request`） | 会话名 | `正在等待你的选择 · <问题>` | `showOnQuestion` |
-| 等你批准工具（`approval/request`） | 会话名 | `需要你确认权限 · <工具>` | `showOnApproval` |
+| 等你批准工具（`approval/request`） | 会话名 | `需要你确认权限 · <工具>`，有原因时下一行附 `原因：…` | `showOnApproval` |
 
 **等待审批和等待回答的卡片默认常驻**：不会按 `durationMs` 自动消失；请求在 DSH 里
 处理完或被取消后，插件会自动关掉对应卡片。想恢复定时消失，把
 `persistOnApproval` / `persistOnQuestion` 设为 `false`。
+
+**完成提醒默认只在 DSH 窗口不在前台时弹**：如果完成时 DSH 在前台，插件会跳过
+这次卡片和提示音；审批、出错、提问不受影响。把 `completeOnlyWhenBackground`
+设为 `false` 可恢复总是提醒。
+
+审批卡片会带上 DSH 提供的申请原因：优先取中文 `displayReason`，没有中文时回退到
+`reason`，再回退到英文 `displayReason`；原因过长会截断到约 50 字。
 
 会话名来自 `sessionQuery` 服务；刚创建还没标题的会话会退到 `DeepSeek Harness`。
 
@@ -69,6 +76,7 @@ bundle 的注册信息只在宿主启动时读取；装完后如果插件日志�
     sound: true          # 是否播放提示音
     idleGraceMs: 3000    # 空闲多久才算“完成”（毫秒）
     showOnComplete: true
+    completeOnlyWhenBackground: true  # 仅当 DSH 不在前台时弹完成提醒
     showOnError: true
     showOnQuestion: true
     persistOnQuestion: true   # 提问卡片常驻到回答完成或手动关闭

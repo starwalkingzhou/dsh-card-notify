@@ -160,3 +160,105 @@ test('question cards also stay until the answer resolves', async () => {
   assert.match(readLog(), /resolved :: user-questions\/request/)
   dispose()
 })
+
+test('completion reminders use background-only mode by default', async () => {
+  clearLog()
+  const ctx = fakeCtx()
+  const dispose = mod.apply(ctx, { idleGraceMs: 0 })
+  const [statusListener] = ctx.listeners.get('agent/status')
+
+  statusListener({ agent: { id: 'session-3' }, status: 'running' })
+  statusListener({ agent: { id: 'session-3' }, status: 'idle' })
+
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.match(readLog(), /dry-run :: .* :: onlyWhenBackground=true/)
+  dispose()
+})
+
+test('completion reminders can be shown even while DSH is focused', async () => {
+  clearLog()
+  const ctx = fakeCtx()
+  const dispose = mod.apply(ctx, { idleGraceMs: 0, completeOnlyWhenBackground: false })
+  const [statusListener] = ctx.listeners.get('agent/status')
+
+  statusListener({ agent: { id: 'session-4' }, status: 'running' })
+  statusListener({ agent: { id: 'session-4' }, status: 'idle' })
+
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.match(readLog(), /dry-run :: .* :: onlyWhenBackground=false/)
+  dispose()
+})
+
+test('approval cards prefer the localized displayReason', async () => {
+  clearLog()
+  const ctx = fakeCtx()
+  const dispose = mod.apply(ctx, { sound: false })
+  const [listener] = ctx.listeners.get('approval/request')
+  let resolveRequest
+  const pending = new Promise((resolve) => { resolveRequest = resolve })
+
+  listener(
+    {
+      toolName: 'pwsh',
+      reason: 'fallback reason',
+      displayReason: { en: 'English reason', 'zh-CN': '需要访问网络' },
+      agent: { id: 'session-reason' },
+    },
+    () => pending,
+  )
+
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.match(readLog(), /需要你确认权限 · pwsh \| 原因：需要访问网络/)
+  resolveRequest('allowed-once')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  dispose()
+})
+
+test('approval cards fall back to the raw reason', async () => {
+  clearLog()
+  const ctx = fakeCtx()
+  const dispose = mod.apply(ctx, { sound: false })
+  const [listener] = ctx.listeners.get('approval/request')
+  let resolveRequest
+  const pending = new Promise((resolve) => { resolveRequest = resolve })
+
+  listener(
+    {
+      toolName: 'apply_patch',
+      reason: '需要写入工作区外的文件',
+      displayReason: { en: 'Write a file outside the workspace' },
+      agent: { id: 'session-reason-2' },
+    },
+    () => pending,
+  )
+
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.match(readLog(), /需要你确认权限 · apply_patch \| 原因：需要写入工作区外的文件/)
+  resolveRequest('rejected')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  dispose()
+})
+
+test('approval cards fall back to English displayReason when reason is missing', async () => {
+  clearLog()
+  const ctx = fakeCtx()
+  const dispose = mod.apply(ctx, { sound: false })
+  const [listener] = ctx.listeners.get('approval/request')
+  let resolveRequest
+  const pending = new Promise((resolve) => { resolveRequest = resolve })
+
+  listener(
+    {
+      toolName: 'pwsh',
+      displayReason: { en: 'Run a command outside the sandbox' },
+      agent: { id: 'session-reason-3' },
+    },
+    () => pending,
+  )
+
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.match(readLog(), /需要你确认权限 · pwsh \| 原因：Run a command outside the sandbox/)
+  resolveRequest('allowed-once')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  dispose()
+})
