@@ -214,6 +214,51 @@ test('approval cards prefer the localized displayReason', async () => {
   dispose()
 })
 
+test('client half polls the open route and opens the delivered session', async () => {
+  const savedWindow = globalThis.window
+  const savedDocument = globalThis.document
+  const savedFetch = globalThis.fetch
+  let captured
+  let cleanup = () => {}
+  const opened = []
+
+  globalThis.window = {
+    __ModuleLoader__: {
+      load(spec) { captured = spec },
+    },
+  }
+  globalThis.document = { baseURI: 'http://127.0.0.1:50161/' }
+  globalThis.fetch = async (url) => {
+    assert.equal(String(url), 'http://127.0.0.1:50161/dsh-card-notify/open')
+    return {
+      ok: true,
+      headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) },
+      json: async () => ({ sessionId: 'session-clicked' }),
+    }
+  }
+
+  try {
+    await import('../client.js?client-test')
+    assert.equal(captured?.id, 'dsh-card-notify')
+    const plugin = captured.factory()
+    assert.ok(plugin.inject.includes('uiWorkspace'))
+    plugin.apply({
+      uiWorkspace: { openSession: (sessionId) => { opened.push(sessionId) } },
+      effect: (fn) => { cleanup = fn() },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.deepEqual(opened, ['session-clicked'])
+  } finally {
+    cleanup()
+    if (savedWindow === undefined) delete globalThis.window
+    else globalThis.window = savedWindow
+    if (savedDocument === undefined) delete globalThis.document
+    else globalThis.document = savedDocument
+    if (savedFetch === undefined) delete globalThis.fetch
+    else globalThis.fetch = savedFetch
+  }
+})
+
 test('approval cards fall back to the raw reason', async () => {
   clearLog()
   const ctx = fakeCtx()
@@ -284,5 +329,26 @@ test('unknown approval tool names are shown unchanged', async () => {
   assert.match(readLog(), /需要你确认权限 · custom_tool \| 原因：Custom approval/)
   resolveRequest('allowed-once')
   await new Promise((resolve) => setTimeout(resolve, 10))
+  dispose()
+})
+
+test('card bottom offset and colors are validated', async () => {
+  clearLog()
+  const ctx = fakeCtx()
+  const dispose = mod.apply(ctx, {
+    idleGraceMs: 0,
+    bottomOffsetPx: 140,
+    backgroundColor: '#112233',
+    accentColor: 'not-a-color',
+    titleColor: '#AABBCC',
+  })
+  const [statusListener] = ctx.listeners.get('agent/status')
+
+  statusListener({ agent: { id: 'session-settings' }, status: 'running' })
+  statusListener({ agent: { id: 'session-settings' }, status: 'idle' })
+
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.match(readLog(), /bottomOffsetPx=140/)
+  assert.match(readLog(), /card=#112233\/#4D6BFE\/#AABBCC\/#A0A8B8\/#828A98/)
   dispose()
 })

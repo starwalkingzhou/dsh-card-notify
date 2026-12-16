@@ -1,75 +1,61 @@
 # 发布步骤（dsh-card-notify）
 
-这个文件是给你自己看的，发布前可以删掉，也可以留在仓库里。
+维护者发布新版本时的检查清单。当前版本见 `package.json`。
 
-## 0. 身份信息（已填好，需要时再改）
+- GitHub：https://github.com/starwalkingzhou/dsh-card-notify
+- npm：https://www.npmjs.com/package/dsh-card-notify
 
-- `package.json`：`author` 为 `starwalkingzhou`，仓库地址为 `https://github.com/starwalkingzhou/dsh-card-notify`
-- `LICENSE`：`Copyright (c) 2026 starwalkingzhou`
-- 没有使用公司邮箱 `zhouzhigang@horeysz.com`，避免公开暴露
+## 发布前
 
-## 1. 登录
+1. 更新 `package.json` 的 `version`（semver）。
+2. 运行测试：
 
-```sh
-gh auth login -h github.com      # 选 starwalkingzhou 这个账号
-npm login                        # 或 npm adduser
-```
+   ```sh
+   node test/module.test.mjs
+   ```
 
-注意：这台机器上 `gh` 之前缓存的是 `zhouzhigang0023-byte` 且 token 已失效，
-登录时确认账号是 `starwalkingzhou`。
+   受限沙箱里 `node --test test/module.test.mjs` 可能因测试运行器创建子进程而报 `EPERM`；直接用上面的命令即可。
+3. 检查打包内容：
 
-## 2. 建一个独立的 GitHub 仓库
+   ```sh
+   npm pack --dry-run
+   ```
 
-不要把插件放进业务仓库（`universal_system`），那是公司内网仓库。
+   预期包含 `index.js`、`impl.js`、`client.js`、`popup.ps1`、`cordis.patch.yml`、`README.md`、`LICENSE`、`assets/demo.png`、`test/module.test.mjs`；不要包含 `node_modules`、日志或临时文件。
+4. 如果行为或配置有变化，确认 `README.md` 和测试已同步。
+5. 提交并推送：
 
-```sh
-cd D:\code\universal_system\plugins\dsh-card-notify
-git init
-git add .
-git commit -m "feat: dsh-card-notify 0.1.0"
-git branch -M main
-git remote add origin https://github.com/starwalkingzhou/dsh-card-notify.git
-git push -u origin main
-```
+   ```sh
+   git add .
+   git commit -m "chore: release x.y.z"
+   git push origin main
+   ```
 
-仓库设置里加上 topic：`dsh-plugin`（社区索引站点按这个 topic 收录）。
-也可以顺手加 `deepseek-harness`、`cordis`。
+## 发布到 npm
 
-## 3. 发布到 npm
-
-需要 npm 账号并先 `npm login`：
+确认 npm 登录的是有发布权限的账号：
 
 ```sh
-cd D:\code\universal_system\plugins\dsh-card-notify
-npm pack --dry-run     # 先核对打包内容
-npm publish
+npm whoami
+npm publish --access public
+npm view dsh-card-notify version
 ```
 
-`dsh-card-notify` 这个包名我已查过，npm 上目前**未被占用**；如果发布时提示已存在，就换个名字，
-同时把 `README.md` 和 `package.json` 里的名字一起改。
+- 如果 `npm` 不在 `PATH`，使用与 `node` 同目录的 `npm.exe`。
+- 发布后 registry 可能短暂延迟，`npm view` 可稍后重试。
+- 不要在命令行或文档中暴露 npm token。
 
-## 4. 让别人能装到
+## 本地安装与调试
 
-```powershell
-dsh plugin --profile desktop add dsh-card-notify
-```
+- DSH desktop profile 可以链接到插件源码目录进行本地调试；修改 `impl.js` 后需要重新加载插件或完全重启 DSH。
+- 只修改 `popup.ps1` 时，新卡片会使用新脚本。
+- 插件日志：`%USERPROFILE%\.dsh\dsh-card-notify.log`。
 
-或者从 GitHub 直接装（`dsh plugin` 转发给 pnpm，pnpm 支持 git 依赖）：
+## 发布前自查
 
-```powershell
-dsh plugin --profile desktop add github:starwalkingzhou/dsh-card-notify
-```
-
-## 5. 可选：提交到插件索引
-
-社区目录站点（例如 `dshplugin.online`、`dshplugin.store`）主要按 GitHub 仓库收录，
-给仓库打上 `dsh-plugin` topic 通常就能被扫到。具体收录规则各站不同，提交前先看它们首页的说明，
-不要盲目发邮件或提 issue。
-
-## 发布前自查清单
-
-- [ ] 身份信息已确认（作者、仓库地址）
-- [ ] `npm pack --dry-run` 的清单里没有多余文件（`node_modules`、日志、`.png` 截图等）
-- [ ] `node --test test/module.test.mjs` 通过
-- [ ] 在 0.3.0-rc.1 上装一遍，确认 `apply start` / `apply done` 出现在 `%USERPROFILE%\.dsh\dsh-card-notify.log`
-- [ ] 确认 README 里写的限制（仅 Windows、点击只置顶不切会话、不进通知中心）与实际一致
+- [ ] 版本号已更新
+- [ ] 测试通过
+- [ ] `npm pack --dry-run` 内容符合预期，包含 `assets/demo.png`
+- [ ] 在当前 DSH 版本上验证 `apply start` / `apply done`
+- [ ] README 的已知限制与实际一致
+- [ ] 文件里没有 token、个人邮箱等敏感信息

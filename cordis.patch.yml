@@ -2,9 +2,9 @@
 #
 # One host row that listens for the events needing a human and draws its own
 # always-on-top card in the bottom-right corner, instead of raising a Windows
-# toast. That matters on machines where the toast pipeline is suppressed: the
-# card is an ordinary window, so notification settings and focus assist cannot
-# hide it.
+# toast. That matters on
+# machines where the toast pipeline is suppressed: the card is an ordinary
+# window, so notification settings and focus assist cannot hide it.
 - insert:
     - id: card-notify
       name: dsh-card-notify

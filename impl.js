@@ -11,8 +11,8 @@
  */
 
 import { spawn } from 'node:child_process'
-import { appendFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -32,6 +32,12 @@ const DEFAULTS = {
   persistOnQuestion: true,
   showOnApproval: true,
   persistOnApproval: true,
+  bottomOffsetPx: 120,
+  backgroundColor: '#1E2129',
+  accentColor: '#4D6BFE',
+  titleColor: '#EBEEF5',
+  bodyColor: '#A0A8B8',
+  closeColor: '#828A98',
 }
 
 /** Diagnostics land here; a reminder must never throw because logging failed. */
@@ -51,6 +57,10 @@ function resolveConfig(raw) {
     if (value === undefined || value === null) continue
     if (typeof DEFAULTS[key] === 'boolean') {
       if (typeof value === 'boolean') resolved[key] = value
+      continue
+    }
+    if (typeof DEFAULTS[key] === 'string') {
+      if (typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value.trim())) resolved[key] = value.trim()
       continue
     }
     if (typeof value === 'number' && Number.isFinite(value)) resolved[key] = value
@@ -153,6 +163,7 @@ function toolLabel(toolName) {
 /**
  * Draw one card. Returns the spawn decision as a string for logging and tests.
  * Set DSH_CARD_NOTIFY_DRY_RUN=1 to log without drawing (used by the test suite).
+ * options.clickFile + options.sessionId let a body click open that Session in the UI.
  */
 export function drawCard(config, title, body, stackIndex = 0, options = {}) {
   const resolved = resolveConfig(config)
@@ -166,10 +177,12 @@ export function drawCard(config, title, body, stackIndex = 0, options = {}) {
   const opts = options && typeof options === 'object' ? options : {}
   const persistent = opts.persistent === true
   const onlyWhenBackground = opts.onlyWhenBackground === true
+  const clickFile = typeof opts.clickFile === 'string' ? opts.clickFile : ''
+  const sessionId = typeof opts.sessionId === 'string' ? opts.sessionId : ''
   const logBody = String(body).replace(/\r?\n/g, ' | ')
 
   if (process.env.DSH_CARD_NOTIFY_DRY_RUN === '1') {
-    log(`dry-run :: ${title} :: ${logBody} :: index=${stackIndex} :: persistent=${persistent} :: onlyWhenBackground=${onlyWhenBackground}`)
+    log(`dry-run :: ${title} :: ${logBody} :: index=${stackIndex} :: persistent=${persistent} :: onlyWhenBackground=${onlyWhenBackground} :: bottomOffsetPx=${resolved.bottomOffsetPx} :: card=${resolved.backgroundColor}/${resolved.accentColor}/${resolved.titleColor}/${resolved.bodyColor}/${resolved.closeColor}`)
     return 'dry-run'
   }
 
@@ -181,9 +194,19 @@ export function drawCard(config, title, body, stackIndex = 0, options = {}) {
     CARD_SOUND: resolved.sound ? '1' : '0',
     CARD_INDEX: String(stackIndex),
     CARD_ONLY_WHEN_BACKGROUND: onlyWhenBackground ? '1' : '0',
+    CARD_BOTTOM_OFFSET_PX: String(resolved.bottomOffsetPx),
+    CARD_BACKGROUND: resolved.backgroundColor,
+    CARD_ACCENT: resolved.accentColor,
+    CARD_TITLE_COLOR: resolved.titleColor,
+    CARD_BODY_COLOR: resolved.bodyColor,
+    CARD_CLOSE_COLOR: resolved.closeColor,
+  }
+  if (clickFile !== '') {
+    env.CARD_CLICK_FILE = clickFile
+    env.CARD_SESSION_ID = sessionId
   }
 
-  log(`spawn :: ${title} :: ${logBody} :: index=${stackIndex} :: persistent=${persistent} :: onlyWhenBackground=${onlyWhenBackground}`)
+  log(`spawn :: ${title} :: ${logBody} :: index=${stackIndex} :: persistent=${persistent} :: onlyWhenBackground=${onlyWhenBackground} :: bottomOffsetPx=${resolved.bottomOffsetPx} :: card=${resolved.backgroundColor}/${resolved.accentColor}/${resolved.titleColor}/${resolved.bodyColor}/${resolved.closeColor}`)
 
   let finished = false
   const finish = () => {
@@ -250,6 +273,97 @@ export function apply(ctx, config) {
     let nextCardId = 1
     /** The session touched most recently, for events that carry no agent. */
     let lastActiveSessionId = ''
+    /** Latest Session a clicked card asked the Web client to open. */
+    let pendingOpenSessionId = ''
+    let sessionNavigationReady = false
+    let disposeOpenRoute = null
+    let clickDir = ''
+    let clickPoll = null
+
+    const stopSessionNavigation = () => {
+      if (clickPoll !== null) {
+        clearInterval(clickPoll)
+        clickPoll = null
+      }
+      if (disposeOpenRoute !== null) {
+        try { disposeOpenRoute() } catch { /* ignore */ }
+        disposeOpenRoute = null
+      }
+      if (clickDir !== '') {
+        try { rmSync(clickDir, { recursive: true, force: true }) } catch { /* ignore */ }
+        clickDir = ''
+      }
+      pendingOpenSessionId = ''
+    }
+
+    /** Read a session id written by a card body click and hand it to the Web client. */
+    const pollClickDir = () => {
+      if (clickDir === '') return
+      let entries
+      try {
+        entries = readdirSync(clickDir)
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        if (!entry.endsWith('.click')) continue
+        const file = join(clickDir, entry)
+        try {
+          const sessionId = readFileSync(file, 'utf8').trim()
+          if (sessionId === '') continue
+          rmSync(file, { force: true })
+          pendingOpenSessionId = sessionId
+          log(`open requested :: session=${sessionId}`)
+        } catch {
+          // The card may still be writing the file; retry on the next tick.
+        }
+      }
+    }
+
+    /**
+     * Register the Web GUI route and click-signal directory. The browser half
+     * polls GET /dsh-card-notify/open and calls ctx.uiWorkspace.openSession.
+     */
+    const ensureSessionNavigation = () => {
+      if (sessionNavigationReady) return
+      if (process.env.DSH_CARD_NOTIFY_DRY_RUN === '1') return
+      if (typeof ctx.get !== 'function') return
+      const webServer = ctx.get('webServer')
+      if (webServer === undefined || typeof webServer.register !== 'function') return
+      sessionNavigationReady = true
+      try {
+        disposeOpenRoute = webServer.register({
+          kind: 'exact',
+          path: '/dsh-card-notify/open',
+          handler: (request, response) => {
+            if (request.method !== 'GET') {
+              response.statusCode = 405
+              response.setHeader('Allow', 'GET')
+              response.end()
+              return
+            }
+            const sessionId = pendingOpenSessionId
+            pendingOpenSessionId = ''
+            response.statusCode = 200
+            response.setHeader('Content-Type', 'application/json; charset=utf-8')
+            response.setHeader('Cache-Control', 'no-store')
+            response.end(JSON.stringify({ sessionId }))
+          },
+        })
+      } catch (error) {
+        log(`session route failed :: ${String(error?.message ?? error)}`)
+        return
+      }
+      try {
+        clickDir = mkdtempSync(join(tmpdir(), 'dsh-card-notify-'))
+        clickPoll = setInterval(pollClickDir, 150)
+        if (typeof clickPoll.unref === 'function') clickPoll.unref()
+        log('session navigation ready')
+      } catch (error) {
+        log(`click dir failed :: ${String(error?.message ?? error)}`)
+        clickDir = ''
+      }
+    }
 
     const reserveStackIndex = () => {
       const used = new Set()
@@ -283,12 +397,15 @@ export function apply(ctx, config) {
     }
 
     /** Draw one card and keep its process reachable so a resolved request can close it. */
-    const spawnManagedCard = (runtimeConfig, title, body, persistent, onlyWhenBackground) => {
+    const spawnManagedCard = (runtimeConfig, title, body, persistent, onlyWhenBackground, sessionId) => {
       const id = nextCardId
       nextCardId += 1
       const index = reserveStackIndex()
       const record = { index, child: null, exited: false, killRequested: false }
       liveCards.set(id, record)
+      const targetSession = typeof sessionId === 'string' ? sessionId : ''
+      if (targetSession !== '') ensureSessionNavigation()
+      const clickFile = clickDir !== '' && targetSession !== '' ? join(clickDir, `card-${id}.click`) : ''
 
       const finish = () => {
         if (record.exited) return
@@ -299,6 +416,8 @@ export function apply(ctx, config) {
       const result = drawCard(runtimeConfig, title, body, index, {
         persistent,
         onlyWhenBackground,
+        sessionId: clickFile === '' ? '' : targetSession,
+        clickFile,
         onSpawn: (child) => { record.child = child },
         onExit: finish,
       })
@@ -339,6 +458,7 @@ export function apply(ctx, config) {
           message,
           cardOptions.persistent === true,
           cardOptions.onlyWhenBackground === true,
+          sessionId,
         )
       } catch (error) {
         log(`card error :: ${String(error?.message ?? error)}`)
@@ -499,13 +619,19 @@ export function apply(ctx, config) {
       'persistOnQuestion',
     )
 
-    const onProcessExit = () => closeAllCards('process-exit')
+    ensureSessionNavigation()
+
+    const onProcessExit = () => {
+      stopSessionNavigation()
+      closeAllCards('process-exit')
+    }
     process.once('exit', onProcessExit)
 
     log('apply done')
 
     return () => {
       process.off('exit', onProcessExit)
+      stopSessionNavigation()
       for (const timer of idleTimers.values()) clearTimeout(timer)
       idleTimers.clear()
       closeAllCards('plugin-dispose')
@@ -538,6 +664,12 @@ try {
     persistOnQuestion: schemastery.boolean().default(true).description('提问卡片常驻到回答完成或手动关闭'),
     showOnApproval: schemastery.boolean().default(true).description('等待你批准时提醒'),
     persistOnApproval: schemastery.boolean().default(true).description('审批卡片常驻到处理完成或手动关闭'),
+    bottomOffsetPx: schemastery.number().default(120).min(0).max(600).description('卡片底边距屏幕底部的像素'),
+    backgroundColor: schemastery.string().default('#1E2129').description('卡片背景色（#RRGGBB）'),
+    accentColor: schemastery.string().default('#4D6BFE').description('左侧强调条颜色（#RRGGBB）'),
+    titleColor: schemastery.string().default('#EBEEF5').description('标题文字颜色（#RRGGBB）'),
+    bodyColor: schemastery.string().default('#A0A8B8').description('正文文字颜色（#RRGGBB）'),
+    closeColor: schemastery.string().default('#828A98').description('关闭按钮颜色（#RRGGBB）'),
   })
 } catch {
   Config = undefined

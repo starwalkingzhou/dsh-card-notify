@@ -5,24 +5,26 @@
 **给 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）用的提醒卡片插件（Windows）。**
 
 DSH 需要你操作（等待回答、等待批准工具）或干完活（一轮完成、执行出错）时，
-在**屏幕右下角**弹一张自绘的常驻卡片，第一行是会话名，第二行是具体情况。
+在**屏幕右下角**弹一张自绘的置顶卡片。
+第一行是会话名，第二行是具体情况；审批和提问卡片会常驻，完成和错误卡片会自动消失。
 
 它**不走 Windows Toast**，而是一个自己画的置顶窗口，所以：
 
 - 不受“专注助手 / 勿扰模式”影响（Toast 会被静默吞掉，卡片不会）
 - 不受企业策略锁掉的通知设置影响
-- 点击卡片会把 DSH 窗口带到最前，然后关掉卡片
+- 点击卡片会把 DSH 窗口带到最前、切换到该提醒对应的会话，然后关掉卡片
 - 卡片右上角的 `×` 只关闭卡片，不激活 DSH
 
 ## English
 
 A Windows-only reminder-card plugin for DeepSeek Harness (DSH). When DSH needs you
 (a question or an approval is waiting) or finishes work (a turn completed, a run
-failed) it draws an always-on-top card in the bottom-right corner of the screen.
+failed), it draws an always-on-top card in the bottom-right corner of the screen.
 
 It is a self-drawn window, not a Windows Toast, so focus assist / Do Not Disturb
 cannot silently swallow it — the case this plugin was written for. Clicking the card
-brings the DSH window forward and closes the card.
+brings the DSH window forward, opens the session the reminder is about, and closes
+the card.
 
 ```powershell
 dsh plugin --profile desktop add dsh-card-notify
@@ -85,7 +87,16 @@ bundle 的注册信息只在宿主启动时读取；装完后如果插件日志�
     persistOnQuestion: true   # 提问卡片常驻到回答完成或手动关闭
     showOnApproval: true
     persistOnApproval: true   # 审批卡片常驻到处理完成或手动关闭
+    bottomOffsetPx: 120       # 卡片底边距屏幕底部的像素，默认 120，范围 0-600
+    backgroundColor: "#1E2129"
+    accentColor: "#4D6BFE"
+    titleColor: "#EBEEF5"
+    bodyColor: "#A0A8B8"
+    closeColor: "#828A98"
 ```
+
+`bottomOffsetPx` 控制卡片底边距屏幕底部的像素（默认 120，范围 0-600），值越大卡片越高。
+五个颜色键都是 `#RRGGBB`；在 YAML 中必须加引号（否则 `#` 会被当作注释），无效值会退回默认颜色。
 
 配置由插件在加载时读取；修改后若未生效，请重新加载插件或重启 DSH。
 
@@ -94,13 +105,9 @@ bundle 的注册信息只在宿主启动时读取；装完后如果插件日志�
 
 ## 自检
 
-不需要等真实事件，直接画一张卡片：
+最简单的方式是触发一次审批或提问，观察右下角卡片和日志里的 `spawn` / `resolved` 记录。
 
-```powershell
-# 在 DSH 宿主进程里才有意义；最简单的方式是先触发一次“等待你回答”的提问
-```
-
-或者单独跑脚本（需要把环境变量传进去）——见 `popup.ps1` 头部注释里的四个变量。
+单独运行 `popup.ps1` 时，需要的环境变量见文件头部注释。
 
 ## 环境要求
 
@@ -116,8 +123,10 @@ bundle 的注册信息只在宿主启动时读取；装完后如果插件日志�
 - **卡片不在通知中心里**：自绘窗口不进 Windows 通知历史，关掉就没了，所以停留时间别设太短。
 - **审批/提问卡片会常驻**：直到请求处理完、取消，或点右上角 `×` / 点击卡片关闭；
   完成与错误卡片仍按 `durationMs` 自动消失。
-- **点击只置顶窗口，不切换会话**：卡片进程和页面是两个世界，切会话需要额外的客户端半，
-  目前没做；点击会先激活 DSH 窗口，再关闭卡片。
+- **卡片位置**：所有卡片都在屏幕右下角；底边距由 `bottomOffsetPx` 控制，默认 120 像素
+  （范围 0-600），目前只使用主显示器。
+- **点击切换会话需要 Web GUI**：点击卡片正文通过 DSH Web/Desktop GUI 的客户端插件和宿主
+  路由来打开对应会话；若宿主没有 Web 服务，点击只会把 DSH 窗口带到最前并关闭卡片。
 - **杀软 / 组策略** 可能拦截 `powershell.exe -ExecutionPolicy Bypass`，此时卡片不显示，日志里有 spawn 记录。
 - **任务栏图标** 不会变化（不提供小红点 / 徽标）。
 
@@ -132,11 +141,13 @@ bundle 的注册信息只在宿主启动时读取；装完后如果插件日志�
 node --test test/module.test.mjs
 ```
 
-测试用 `DSH_CARD_NOTIFY_DRY_RUN=1` 关闭真实弹窗，只验证模块契约、事件注册、瀑布流委托、
-开关行为、卡片常驻以及请求解决后的自动关闭。
+测试用 `DSH_CARD_NOTIFY_DRY_RUN=1` 关闭真实弹窗，覆盖模块契约、事件注册、瀑布流委托、
+开关行为、卡片常驻与自动关闭、完成提醒后台判断、审批原因、工具名映射、底部偏移和颜色配置、
+客户端点击跳转轮询。
 
-插件入口 `index.js` 带缓存破坏参数动态 import `impl.js`，所以改了实现后只要重新安装或切换该行就会生效，
-不必重启宿主。
+插件入口 `index.js` 带缓存破坏参数动态 import `impl.js`，但 DSH 宿主会缓存已加载的插件。
+修改 `impl.js` 后需要重新加载插件或完全重启 DSH；只改 `popup.ps1` 时，新弹出的卡片会直接使用新脚本。
+修改 `client.js` 后需要刷新页面或重启 DSH 以重新加载 Web 客户端插件。
 
 ## 许可
 

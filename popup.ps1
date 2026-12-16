@@ -8,6 +8,11 @@
 #   CARD_DURATION how long the card stays, milliseconds; 0 means stay until closed
 #   CARD_SOUND    '1' to play the system asterisk sound
 #   CARD_INDEX    stack index; 0 sits closest to the corner, 1 above it, ...
+#   CARD_BOTTOM_OFFSET_PX gap between the lowest card and the screen bottom (default 120)
+#   CARD_BACKGROUND / CARD_ACCENT / CARD_TITLE_COLOR / CARD_BODY_COLOR / CARD_CLOSE_COLOR
+#                 '#RRGGBB' colors; invalid values fall back to the built-in defaults
+#   CARD_CLICK_FILE, CARD_SESSION_ID
+#                 body click writes the session id here so the Web client opens it
 #   CARD_ONLY_WHEN_BACKGROUND '1' to skip the card while the DSH window is in front
 #
 # Keep this script ASCII-only: Windows PowerShell 5.1 reads a BOM-less .ps1
@@ -211,13 +216,36 @@ if ($index -gt 4) { $index = 4 }
 
 $sound = ([string]$env:CARD_SOUND -eq '1')
 
+function Get-CardColor {
+    param([string]$value, [int]$r, [int]$g, [int]$b)
+    if ($value -match '^#([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})$') {
+        $red = [Convert]::ToInt32($Matches[1], 16)
+        $green = [Convert]::ToInt32($Matches[2], 16)
+        $blue = [Convert]::ToInt32($Matches[3], 16)
+        return [System.Drawing.Color]::FromArgb(255, $red, $green, $blue)
+    }
+    return [System.Drawing.Color]::FromArgb(255, $r, $g, $b)
+}
+
+$cardBackground = Get-CardColor ([string]$env:CARD_BACKGROUND) 30 33 41
+$cardAccent = Get-CardColor ([string]$env:CARD_ACCENT) 77 107 254
+$cardTitle = Get-CardColor ([string]$env:CARD_TITLE_COLOR) 235 238 245
+$cardBody = Get-CardColor ([string]$env:CARD_BODY_COLOR) 160 168 184
+$cardClose = Get-CardColor ([string]$env:CARD_CLOSE_COLOR) 130 138 152
+
+$bottomOffset = 120
+$parsedBottomOffset = 0
+if ([int]::TryParse([string]$env:CARD_BOTTOM_OFFSET_PX, [ref]$parsedBottomOffset)) { $bottomOffset = $parsedBottomOffset }
+if ($bottomOffset -lt 0) { $bottomOffset = 0 }
+if ($bottomOffset -gt 600) { $bottomOffset = 600 }
+
 $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $width = 480
 $height = if ($multilineBody) { 132 } else { 120 }
 $bodyHeight = if ($multilineBody) { 68 } else { 56 }
 $gap = 12
 $x = $wa.Right - $width - 20
-$y = $wa.Bottom - $height - 20 - ($index * ($height + $gap))
+$y = $wa.Bottom - $height - $bottomOffset - ($index * ($height + $gap))
 
 $form = New-Object CardWindow
 $form.FormBorderStyle = 'None'
@@ -226,17 +254,17 @@ $form.Location = New-Object System.Drawing.Point($x, $y)
 $form.Size = New-Object System.Drawing.Size($width, $height)
 $form.TopMost = $true
 $form.ShowInTaskbar = $false
-$form.BackColor = [System.Drawing.Color]::FromArgb(30, 33, 41)
+$form.BackColor = $cardBackground
 
 $accent = New-Object System.Windows.Forms.Panel
 $accent.Location = New-Object System.Drawing.Point(0, 0)
 $accent.Size = New-Object System.Drawing.Size(5, $height)
-$accent.BackColor = [System.Drawing.Color]::FromArgb(77, 107, 254)
+$accent.BackColor = $cardAccent
 $form.Controls.Add($accent)
 
 $titleLabel = New-Object System.Windows.Forms.Label
 $titleLabel.Text = $title
-$titleLabel.ForeColor = [System.Drawing.Color]::FromArgb(235, 238, 245)
+$titleLabel.ForeColor = $cardTitle
 $titleLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 12.5, [System.Drawing.FontStyle]::Bold)
 $titleLabel.AutoSize = $false
 $titleLabel.AutoEllipsis = $true
@@ -245,7 +273,7 @@ $form.Controls.Add($titleLabel)
 
 $bodyLabel = New-Object System.Windows.Forms.Label
 $bodyLabel.Text = $body
-$bodyLabel.ForeColor = [System.Drawing.Color]::FromArgb(160, 168, 184)
+$bodyLabel.ForeColor = $cardBody
 $bodyLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11)
 $bodyLabel.AutoSize = $false
 $bodyLabel.AutoEllipsis = $true
@@ -255,7 +283,7 @@ $form.Controls.Add($bodyLabel)
 $closeLabel = New-Object System.Windows.Forms.Label
 $closeLabel.Text = [string][char]0x00D7
 $closeLabel.TextAlign = 'MiddleCenter'
-$closeLabel.ForeColor = [System.Drawing.Color]::FromArgb(130, 138, 152)
+$closeLabel.ForeColor = $cardClose
 $closeLabel.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
 $closeLabel.BackColor = [System.Drawing.Color]::Transparent
 $closeLabel.Bounds = New-Object System.Drawing.Rectangle(($width - 40), 8, 30, 30)
@@ -272,6 +300,11 @@ $closeOnClick = {
     # Bring DSH forward first: once this window closes the process loses the
     # input that allows SetForegroundWindow to succeed.
     if (-not (Focus-Dsh)) { Start-DshApp }
+    $clickFile = [string]$env:CARD_CLICK_FILE
+    $sessionId = [string]$env:CARD_SESSION_ID
+    if (-not [string]::IsNullOrWhiteSpace($clickFile) -and -not [string]::IsNullOrWhiteSpace($sessionId)) {
+        try { [System.IO.File]::WriteAllText($clickFile, $sessionId, [System.Text.Encoding]::UTF8) } catch { }
+    }
     try { $form.Close() } catch { }
 }
 $form.Add_Click($closeOnClick)
