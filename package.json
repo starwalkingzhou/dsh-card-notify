@@ -1,6 +1,6 @@
 {
   "name": "dsh-card-notify",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Self-drawn reminder cards for DeepSeek Harness (Windows): turn finished, run failed, a question waiting or an approval waiting — an always-on-top corner card instead of a Windows toast that focus assist can silently swallow",
   "type": "module",
   "main": "index.js",
