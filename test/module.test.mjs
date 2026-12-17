@@ -352,3 +352,59 @@ test('card bottom offset and colors are validated', async () => {
   assert.match(readLog(), /card=#112233\/#4D6BFE\/#AABBCC\/#A0A8B8\/#828A98/)
   dispose()
 })
+
+test('an agent error suppresses the following completion reminder', async () => {
+  clearLog()
+  const ctx = fakeCtx()
+  const dispose = mod.apply(ctx, { idleGraceMs: 0, sound: false })
+  const [statusListener] = ctx.listeners.get('agent/status')
+  const [errorListener] = ctx.listeners.get('agent/error')
+
+  statusListener({ agent: { id: 'session-error' }, status: 'running' })
+  errorListener({ agent: { id: 'session-error' }, error: { message: 'boom' } })
+  statusListener({ agent: { id: 'session-error' }, status: 'idle' })
+
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  const log = readLog()
+  assert.match(log, /执行出错 · boom/)
+  assert.doesNotMatch(log, /任务完成/)
+  assert.match(log, /completion suppressed :: error/)
+
+  clearLog()
+  statusListener({ agent: { id: 'session-error' }, status: 'running' })
+  statusListener({ agent: { id: 'session-error' }, status: 'idle' })
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.match(readLog(), /任务完成/)
+  dispose()
+})
+
+test('a disposed plugin ignores a late card after a delayed title lookup', async () => {
+  clearLog()
+  const listeners = new Map()
+  let resolveTitle
+  const titlePromise = new Promise((resolve) => { resolveTitle = resolve })
+  const ctx = {
+    listeners,
+    on(event, fn) {
+      const list = listeners.get(event) ?? []
+      list.push(fn)
+      listeners.set(event, list)
+      return () => {}
+    },
+    get(name) {
+      return name === 'sessionQuery' ? { readTitle: () => titlePromise } : undefined
+    },
+    effect(fn) { return fn() },
+  }
+  const dispose = mod.apply(ctx, { sound: false })
+  const [approval] = listeners.get('approval/request')
+
+  approval({ toolName: 'pwsh', agent: { id: 'session-late' } }, () => new Promise(() => {}))
+  dispose()
+  resolveTitle({ title: '迟到的标题' })
+
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  const log = readLog()
+  assert.match(log, /disposed/)
+  assert.doesNotMatch(log, /dry-run :: 迟到的标题/)
+})

@@ -50,6 +50,8 @@ below (in Chinese).
 这次卡片和提示音；审批、出错、提问不受影响。把 `completeOnlyWhenBackground`
 设为 `false` 可恢复总是提醒。
 
+同一轮执行出错后，随后的空闲不会额外弹“任务完成”卡片；下一轮重新开始后才恢复完成提醒。
+
 审批卡片会带上 DSH 提供的申请原因：优先取中文 `displayReason`，没有中文时回退到
 `reason`，再回退到英文 `displayReason`；原因过长会截断到约 50 字。
 

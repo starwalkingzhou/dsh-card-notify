@@ -35,12 +35,13 @@
 - `approval/request` 与 `user-questions/request` 是 waterfall：插件只做提醒，必须调用并原样返回 `next()`；不得自行返回批准、拒绝或答案。两者分别返回 `Promise<ApprovalOutcome>` 和 `Promise<AskUserQuestionAnswer>`
 - 审批/提问卡片默认常驻（`persistOnApproval` / `persistOnQuestion`）；请求 Promise 解决或 `request.signal` 中止后由宿主关闭卡片
 - 任务完成提醒默认只在 DSH 不在前台时显示（`completeOnlyWhenBackground`）。卡片脚本发现 DSH 在前台时以退出码 3 结束；宿主记录 `spawn skipped :: DSH in foreground`。审批、提问、出错提醒不受此限制
+- 同一轮 `agent/error` 后，该会话随后的 `idle` 不触发完成提醒；下一次 `running` 重新开始后才恢复
 - 审批卡片显示申请原因：优先中文 `displayReason`，然后 `reason`，最后英文 `displayReason`；约 50 字截断
 - 审批工具名通过 `TOOL_LABELS` 映射为中文（如 `pwsh` → `PowerShell 命令`，`apply_patch` → `修改文件`）；未收录工具保留原名
-- 卡片默认 `480x120`；正文含换行时 `480x132`。点击正文聚焦 DSH 主窗口、写入 `CARD_CLICK_FILE` 请求打开对应会话并关闭卡片；右上角 `×` 只关闭卡片，不激活 DSH（脚本里用 `[char]0x00D7` 生成）
+- 卡片默认 `480x120`；正文含换行时 `480x132`。点击正文聚焦 DSH 主窗口（窗口隐藏到托盘时也会先恢复显示）、写入 `CARD_CLICK_FILE` 请求打开对应会话并关闭卡片；右上角 `×` 只关闭卡片，不激活 DSH（脚本里用 `[char]0x00D7` 生成）
 - 所有卡片都显示在屏幕右下角；底边距由 `bottomOffsetPx` 控制（默认 120）；卡片栈由宿主统一分配空闲 index
 - `DEFAULTS` 和 schemastery `Config` 包含 `bottomOffsetPx` 与五个颜色键；颜色必须是 `#RRGGBB`，非法值由 `resolveConfig` 回退到默认色
-- 点击跳转流程：`impl.js` 在首个卡片出现时按需注册宿主路由 `GET /dsh-card-notify/open`（需要可选 `webServer` 服务）并创建临时点击目录；`popup.ps1` 正文点击写入会话 id；宿主每 150ms 扫描 `.click` 文件并暂存最新 sessionId；`client.js` 每 800ms 用相对 URL 轮询路由，收到后调用 `ctx.uiWorkspace.openSession(sessionId)`。路由使用默认 Web 认证；客户端 fetch 依赖桌面 `dsh-app://app` 转发或同源 Cookie
+- 点击跳转流程：`impl.js` 在首个卡片出现时按需注册宿主路由 `GET /dsh-card-notify/open`（需要可选 `webServer` 服务）并创建临时点击目录，路由注册失败时后续卡片会重试；`popup.ps1` 正文点击通过临时文件原子替换写入会话 id；宿主每 150ms 扫描 `.click` 文件并暂存最新 sessionId；`client.js` 每 800ms 用相对 URL 轮询路由（页面隐藏时跳过），收到后调用 `ctx.uiWorkspace.openSession(sessionId)`。路由使用默认 Web 认证；客户端 fetch 依赖桌面 `dsh-app://app` 转发或同源 Cookie
 - 会话选择是 Web 客户端状态，宿主没有直接切换入口；不要在宿主伪造 selection
 - 卡片栈由宿主管理；点击目录、监听与路由随插件 dispose / 宿主退出清理
 

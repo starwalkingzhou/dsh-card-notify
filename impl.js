@@ -268,6 +268,8 @@ export function apply(ctx, config) {
     const turnStarted = new Map()
     /** sessionId -> pending idle timer. */
     const idleTimers = new Map()
+    /** sessionId -> its current running interval ended in an error. */
+    const failedSessions = new Set()
     /** id -> { index, child, exited, killRequested } for live card processes. */
     const liveCards = new Map()
     let nextCardId = 1
@@ -275,10 +277,12 @@ export function apply(ctx, config) {
     let lastActiveSessionId = ''
     /** Latest Session a clicked card asked the Web client to open. */
     let pendingOpenSessionId = ''
-    let sessionNavigationReady = false
+    let sessionRouteReady = false
+    let clickDirReady = false
     let disposeOpenRoute = null
     let clickDir = ''
     let clickPoll = null
+    let disposed = false
 
     const stopSessionNavigation = () => {
       if (clickPoll !== null) {
@@ -294,11 +298,13 @@ export function apply(ctx, config) {
         clickDir = ''
       }
       pendingOpenSessionId = ''
+      sessionRouteReady = false
+      clickDirReady = false
     }
 
     /** Read a session id written by a card body click and hand it to the Web client. */
     const pollClickDir = () => {
-      if (clickDir === '') return
+      if (disposed || clickDir === '') return
       let entries
       try {
         entries = readdirSync(clickDir)
@@ -325,43 +331,49 @@ export function apply(ctx, config) {
      * polls GET /dsh-card-notify/open and calls ctx.uiWorkspace.openSession.
      */
     const ensureSessionNavigation = () => {
-      if (sessionNavigationReady) return
+      if (disposed) return
       if (process.env.DSH_CARD_NOTIFY_DRY_RUN === '1') return
       if (typeof ctx.get !== 'function') return
       const webServer = ctx.get('webServer')
       if (webServer === undefined || typeof webServer.register !== 'function') return
-      sessionNavigationReady = true
-      try {
-        disposeOpenRoute = webServer.register({
-          kind: 'exact',
-          path: '/dsh-card-notify/open',
-          handler: (request, response) => {
-            if (request.method !== 'GET') {
-              response.statusCode = 405
-              response.setHeader('Allow', 'GET')
-              response.end()
-              return
-            }
-            const sessionId = pendingOpenSessionId
-            pendingOpenSessionId = ''
-            response.statusCode = 200
-            response.setHeader('Content-Type', 'application/json; charset=utf-8')
-            response.setHeader('Cache-Control', 'no-store')
-            response.end(JSON.stringify({ sessionId }))
-          },
-        })
-      } catch (error) {
-        log(`session route failed :: ${String(error?.message ?? error)}`)
-        return
+      if (!sessionRouteReady) {
+        try {
+          disposeOpenRoute = webServer.register({
+            kind: 'exact',
+            path: '/dsh-card-notify/open',
+            handler: (request, response) => {
+              if (request.method !== 'GET') {
+                response.statusCode = 405
+                response.setHeader('Allow', 'GET')
+                response.end()
+                return
+              }
+              const sessionId = pendingOpenSessionId
+              pendingOpenSessionId = ''
+              response.statusCode = 200
+              response.setHeader('Content-Type', 'application/json; charset=utf-8')
+              response.setHeader('Cache-Control', 'no-store')
+              response.end(JSON.stringify({ sessionId }))
+            },
+          })
+          sessionRouteReady = true
+        } catch (error) {
+          log(`session route failed :: ${String(error?.message ?? error)}`)
+          return
+        }
       }
-      try {
-        clickDir = mkdtempSync(join(tmpdir(), 'dsh-card-notify-'))
-        clickPoll = setInterval(pollClickDir, 150)
-        if (typeof clickPoll.unref === 'function') clickPoll.unref()
-        log('session navigation ready')
-      } catch (error) {
-        log(`click dir failed :: ${String(error?.message ?? error)}`)
-        clickDir = ''
+      if (!clickDirReady) {
+        try {
+          clickDir = mkdtempSync(join(tmpdir(), 'dsh-card-notify-'))
+          clickPoll = setInterval(pollClickDir, 150)
+          if (typeof clickPoll.unref === 'function') clickPoll.unref()
+          clickDirReady = true
+          log('session navigation ready')
+        } catch (error) {
+          log(`click dir failed :: ${String(error?.message ?? error)}`)
+          clickDir = ''
+          return
+        }
       }
     }
 
@@ -398,6 +410,7 @@ export function apply(ctx, config) {
 
     /** Draw one card and keep its process reachable so a resolved request can close it. */
     const spawnManagedCard = (runtimeConfig, title, body, persistent, onlyWhenBackground, sessionId) => {
+      if (disposed) return null
       const id = nextCardId
       nextCardId += 1
       const index = reserveStackIndex()
@@ -448,9 +461,10 @@ export function apply(ctx, config) {
     }
 
     const fire = async (runtimeConfig, sessionId, message, fallbackTitle, cardOptions = {}) => {
-      if (!runtimeConfig.enabled) return null
+      if (disposed || !runtimeConfig.enabled) return null
       try {
         const title = (await sessionTitle(ctx, sessionId)) || fallbackTitle
+        if (disposed) return null
         if (typeof cardOptions.shouldSkip === 'function' && cardOptions.shouldSkip()) return null
         return spawnManagedCard(
           runtimeConfig,
@@ -478,6 +492,7 @@ export function apply(ctx, config) {
 
       if (status === 'running') {
         clearIdleTimer(sessionId)
+        failedSessions.delete(sessionId)
         turnStarted.set(sessionId, Date.now())
         lastActiveSessionId = sessionId
         return
@@ -491,6 +506,10 @@ export function apply(ctx, config) {
         idleTimers.delete(sessionId)
         const started = turnStarted.get(sessionId)
         turnStarted.delete(sessionId)
+        if (failedSessions.delete(sessionId)) {
+          log(`completion suppressed :: error :: session=${sessionId}`)
+          return
+        }
         if (!baseConfig.showOnComplete) return
         const elapsed = typeof started === 'number' ? ` · 用时 ${formatDuration(Date.now() - started)}` : ''
         void fire(baseConfig, sessionId, `任务完成${elapsed}，可以回来查看结果了。`, 'DeepSeek Harness', {
@@ -503,15 +522,18 @@ export function apply(ctx, config) {
     log('registered :: agent/status')
 
     ctx.on('agent/error', (payload) => {
+      const sessionId = typeof payload?.agent?.id === 'string' && payload.agent.id !== ''
+        ? payload.agent.id
+        : lastActiveSessionId
+      if (sessionId !== '') failedSessions.add(sessionId)
       if (!baseConfig.showOnError) return
-      const sessionId = payload?.agent?.id
       const raw = payload?.error
       const message = typeof raw?.message === 'string' && raw.message !== ''
         ? raw.message.slice(0, 120)
         : '有一轮执行失败，请查看会话详情。'
       void fire(
         baseConfig,
-        typeof sessionId === 'string' ? sessionId : lastActiveSessionId,
+        sessionId,
         `执行出错 · ${message}`,
         'DeepSeek Harness',
       )
@@ -622,6 +644,7 @@ export function apply(ctx, config) {
     ensureSessionNavigation()
 
     const onProcessExit = () => {
+      disposed = true
       stopSessionNavigation()
       closeAllCards('process-exit')
     }
@@ -630,10 +653,13 @@ export function apply(ctx, config) {
     log('apply done')
 
     return () => {
+      disposed = true
       process.off('exit', onProcessExit)
       stopSessionNavigation()
       for (const timer of idleTimers.values()) clearTimeout(timer)
       idleTimers.clear()
+      turnStarted.clear()
+      failedSessions.clear()
       closeAllCards('plugin-dispose')
       log('disposed')
     }

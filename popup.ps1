@@ -29,6 +29,7 @@ Add-Type -AssemblyName System.Drawing
 # Locate the DSH desktop window so a click on the card can bring it forward.
 # Matched on the window title ENDING with the app name plus the Electron window
 # class: a browser tab titled "DeepSeek Harness..." must never match.
+# Hidden windows are included so a card click can restore DSH from the tray.
 Add-Type -TypeDefinition @"
 using System;
 using System.Text;
@@ -61,7 +62,6 @@ public class DshWindowFinder
         FoundPid = 0;
         EnumWindows(delegate(IntPtr h, IntPtr l)
         {
-            if (!IsWindowVisible(h)) return true;
             StringBuilder t = new StringBuilder(512);
             GetWindowText(h, t, 512);
             string title = t.ToString();
@@ -93,6 +93,7 @@ public class DshWindowFinder
     {
         if (h == IntPtr.Zero) return false;
         if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE
+        else if (!IsWindowVisible(h)) ShowWindow(h, 5); // SW_SHOW
 
         uint pid;
         uint foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
@@ -206,7 +207,7 @@ $duration = 8000
 $parsedDuration = 0
 if ([int]::TryParse([string]$env:CARD_DURATION, [ref]$parsedDuration)) { $duration = $parsedDuration }
 if ($duration -le 0) { $duration = 0 }
-elseif ($duration -lt 1500) { $duration = 1500 }
+elseif ($duration -lt 1200) { $duration = 1200 }
 elseif ($duration -gt 60000) { $duration = 60000 }
 
 $index = 0
@@ -264,6 +265,7 @@ $form.Controls.Add($accent)
 
 $titleLabel = New-Object System.Windows.Forms.Label
 $titleLabel.Text = $title
+$titleLabel.UseMnemonic = $false
 $titleLabel.ForeColor = $cardTitle
 $titleLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 12.5, [System.Drawing.FontStyle]::Bold)
 $titleLabel.AutoSize = $false
@@ -273,6 +275,7 @@ $form.Controls.Add($titleLabel)
 
 $bodyLabel = New-Object System.Windows.Forms.Label
 $bodyLabel.Text = $body
+$bodyLabel.UseMnemonic = $false
 $bodyLabel.ForeColor = $cardBody
 $bodyLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11)
 $bodyLabel.AutoSize = $false
@@ -282,6 +285,7 @@ $form.Controls.Add($bodyLabel)
 
 $closeLabel = New-Object System.Windows.Forms.Label
 $closeLabel.Text = [string][char]0x00D7
+$closeLabel.UseMnemonic = $false
 $closeLabel.TextAlign = 'MiddleCenter'
 $closeLabel.ForeColor = $cardClose
 $closeLabel.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
@@ -303,7 +307,11 @@ $closeOnClick = {
     $clickFile = [string]$env:CARD_CLICK_FILE
     $sessionId = [string]$env:CARD_SESSION_ID
     if (-not [string]::IsNullOrWhiteSpace($clickFile) -and -not [string]::IsNullOrWhiteSpace($sessionId)) {
-        try { [System.IO.File]::WriteAllText($clickFile, $sessionId, [System.Text.Encoding]::UTF8) } catch { }
+        try {
+            $tempClick = $clickFile + '.tmp'
+            [System.IO.File]::WriteAllText($tempClick, $sessionId, [System.Text.Encoding]::UTF8)
+            [System.IO.File]::Move($tempClick, $clickFile)
+        } catch { }
     }
     try { $form.Close() } catch { }
 }

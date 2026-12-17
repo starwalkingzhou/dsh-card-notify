@@ -14,6 +14,7 @@ window.__ModuleLoader__.load({
 
         const poll = async () => {
           if (stopped || inFlight) return
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
           inFlight = true
           try {
             const response = await fetch(new URL(OPEN_ROUTE, document.baseURI), { cache: 'no-store' })
